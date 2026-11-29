@@ -50,12 +50,16 @@ Bare-metal software for the GPU on the ZCU104 (A53, standalone BSP), for `bd/gpu
   GCC's NEON types). `make vitis` applies them, once each; should one no longer apply,
   `git checkout .` in its submodule and `make vitis` again. stb (003501f, 2026-10-22), as it is:
   its `stb_image.h` (and `stb_image_write.h`, for `dv/raster_sw`).
-- `sdcard/`: files for `gl_test`'s SD card (FAT32, its root): `suzanne.glb`, and `suzanne.gltf`
+- `sample_models/`: files for `gl_test`'s SD card (FAT32, its root), in Git LFS and credited in
+  its `CREDITS.txt`: `suzanne.glb`, and `suzanne.gltf`
   the same with its buffer embedded (base64), raster_sw's Suzanne (`dv/raster_sw/objs/suzanne.obj`
   as it loads it) with its camera and its light as a directional light; `suzanne_textured.glb`,
   her with raster_sw's texture (`dv/raster_sw/texture_64x64.jpg`, the JPEG as it is), and
   `suzanne_swizzled.glb` the same through `scripts/gltf_swizzle.py`. That script makes any `.gltf` or `.glb` one `.glb` with everything in
   it, its base color textures also pre-swizzled (Pillow and NumPy; `--size`, 512 by default).
+  `lilith_textures_lights_single_sided.glb` and the `poison_alchemist_*.glb` (its texture 4096,
+  1024 or 512 a side, or none): larger scenes made from Sketchfab models. `checkerboard.glb`
+  (its `gltf_checker.py`): a checkerboard floor to the horizon, to see the mip levels.
 - `raster_test/main.c`: a demo of the raster core, driven from the UART console. The DP output
   runs from the start, showing a test pattern (color ramps made in the code). Keys choose who
   draws the frame (`1` the CPU tile by tile, `2` the command processor) and how one triangle made
@@ -106,7 +110,7 @@ In `bd/gpu_test`:
 - `make vitis_clean` deletes the workspace.
 
 Run `raster_test` or `gl_test` on the board from the IDE and use the PS UART (115200 8N1);
-`gl_test` draws glTF files from the SD card: copy `sdcard/`'s, or others, to a FAT32 card's root.
+`gl_test` draws glTF files from the SD card: copy `sample_models/`'s, or others, to a FAT32 card's root.
 `raster_test`:
 
 ```

@@ -1,0 +1,2 @@
+sdk/sample_models/*.gltf filter=lfs diff=lfs merge=lfs -text
+sdk/sample_models/*.glb filter=lfs diff=lfs merge=lfs -text

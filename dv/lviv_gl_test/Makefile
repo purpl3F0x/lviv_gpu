@@ -3,9 +3,9 @@
 # frame to write and has the CPU draw it (sw_raster.c), to compare its speed with the GPU's.
 #
 #   make         build lviv_gl_test
-#   make scenes  suzanne_gltf.hex (sdk/sdcard/suzanne.glb) in raster_sw's gpu_top scene format, for
+#   make scenes  suzanne_gltf.hex (sdk/sample_models/suzanne.glb) in raster_sw's gpu_top scene format, for
 #                tb/gpu_top +SCENE=
-#   make bench   FRAMES frames of MODEL (300 of sdk/sdcard/suzanne.glb), turning as gl_test turns
+#   make bench   FRAMES frames of MODEL (300 of sdk/sample_models/suzanne.glb), turning as gl_test turns
 #                it, and their times
 #   make clean   delete them
 #
@@ -42,7 +42,7 @@ endif
 endif
 sw_raster.o lviv_mip.o: CFLAGS += $(SW_SIMD_FLAGS)
 FRAMES = 300
-MODEL = ../../sdk/sdcard/suzanne.glb
+MODEL = ../../sdk/sample_models/suzanne.glb
 SUBMODULES = $(GLM)/glm/glm.hpp $(FASTGLTF)/include/fastgltf/core.hpp $(SIMDJSON)/simdjson.h $(STB)/stb_image.h
 CHECK_SUBMODULES = $(foreach f,$(SUBMODULES),$(if $(wildcard $(f)),,$(error $(f) is missing: git submodule update --init)))
 vpath %.c ../../sdk/lviv_gl ../../sdk/gltf
@@ -72,7 +72,7 @@ $(TEST): $(OBJS)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 scenes: $(TEST)
-	$(abspath $(TEST)) ../../sdk/sdcard/suzanne.glb suzanne_gltf.hex
+	$(abspath $(TEST)) ../../sdk/sample_models/suzanne.glb suzanne_gltf.hex
 
 bench: $(TEST)
 	$(abspath $(TEST)) $(MODEL) - $(FRAMES)

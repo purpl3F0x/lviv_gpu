@@ -1,0 +1,27 @@
+Sample models
+=============
+
+The models below are their authors' work, under their own licenses, not this repository's.
+
+lilith_textures_lights_single_sided.glb
+  This work is based on "Lilith - Evangelion"
+  (https://sketchfab.com/3d-models/lilith-evangelion-e08b04fc6c3341ae90e39a49fc4afe87)
+  by solodovnykov (https://sketchfab.com/solodovnykov)
+  licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
+  Changes: base color textures only, single-sided materials, two lights and a camera added.
+
+poison_alchemist_textures_lights.glb, poison_alchemist_tex1024_single_sided.glb,
+poison_alchemist_tex512_single_sided.glb, poison_alchemist_notexture_clay_single_sided.glb
+  This work is based on "Poison Alchemist Assassin - Dark Fantasy"
+  (https://sketchfab.com/3d-models/poison-alchemist-assassin-dark-fantasy-74a622481eca4c06a86af046ed00e9ba)
+  by Pigcraft (https://sketchfab.com/s8819296)
+  licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
+  Changes: base color texture only (4096, 1024 and 512 pixels a side) or a plain gray material,
+  single-sided, two lights and a camera added.
+
+checkerboard.glb
+  This repository's own, made by gltf_checker.py.
+
+suzanne.glb, suzanne.gltf, suzanne_textured.glb, suzanne_swizzled.glb
+  Suzanne, Blender's monkey (https://www.blender.org), from dv/raster_sw/objs/suzanne.obj
+  with raster_sw's camera, light and texture.

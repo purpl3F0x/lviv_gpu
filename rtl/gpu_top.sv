@@ -549,9 +549,11 @@ module gpu_top #(
   end
 
   logic antialias;  // the command processor's: four samples a pixel
+  logic frontend_hold;  // the command processor's: the next tile waits for the write-back
 
   raster_core u_core (
       .antialias(antialias),
+      .frontend_hold(frontend_hold),
       .frontend_clk(mem_clk),
       .frontend_rst_n(mem_rst_n),
       .thread_clk(core_clk),
@@ -700,6 +702,7 @@ module gpu_top #(
 
   CommandProcessor u_cp (
       .antialias(antialias),
+      .frontend_hold(frontend_hold),
       .clk(lpd_clk),
       .resetn(lpd_rst_n),
       .s_apb_PADDR(cp_PADDR),

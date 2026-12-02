@@ -30,8 +30,10 @@ import spinal.lib.fsm._
 //      TILE_COUNT); wait its done, acknowledge it
 //   2. wait settleCycles, then until every unit has been empty idleCycles in a row
 //   3. tile DMA START (it moves to the next tile itself), the four z-buffer clears, and the next
-//      tile's frontend box (tile 0's after the last tile, ready for the next frame)
-//   4. wait the tile DMA's done and the clears; acknowledge the done
+//      tile's frontend box (tile 0's after the last tile, ready for the next frame); then the next
+//      tile's step 1 START, with frontend_hold up: its triangles are fetched and set up during the
+//      write-back and wait at the frontend's output
+//   4. wait the tile DMA's done and the clears; acknowledge the done; frontend_hold down
 // The last tile's done comes with the tile DMA's frame_done: DONE. An error edge from a DMA or an
 // error response to one of its accesses stops the frame with ERROR, CAUSE and TILE. SOFT_RESET puts
 // the command processor back to its reset state (after the response of an access in flight); the
@@ -121,6 +123,9 @@ class CommandProcessor(
 
     // ANTIALIAS, to the frontend, the orchestrator and the tile DMA (this clock; set between frames)
     val antialias = out Bool ()
+
+    // The frontend keeps its output: the next tile's triangles wait for the write-back (this clock)
+    val frontend_hold = out Bool ()
   }
 
   noIoPrefix()
@@ -376,6 +381,7 @@ class CommandProcessor(
     val lastTile = lastX && tileY === lastTileY
     val cycles = Reg(UInt(32 bits)) init (0)
     val item = Reg(UInt(4 bits)) init (0) // in the write list being sent
+    val hold = RegInit(False) // the next tile is started, its triangles wait for the write-back
     when(busy)(cycles := cycles + 1)
 
     // The next tile: the one after, or tile 0 after the last, ready for the next frame
@@ -430,14 +436,13 @@ class CommandProcessor(
         busy := False
         failed := True
         cause := why
+        hold := False
         goto(idle)
       }
 
-      // Sends writes one at a time, then goes to next; stops on an error response
-      def sendWrites(
-          state: State,
-          writes: Vec[CommandProcessorWrite],
-          next: => State
+      // Sends writes one at a time, then does after (a goto); stops on an error response
+      def sendWrites(state: State, writes: Vec[CommandProcessorWrite])(
+          after: => Unit
       ): Unit = {
         state.onEntry(item := 0)
         state.whenIsActive {
@@ -445,7 +450,7 @@ class CommandProcessor(
             when(access.error) {
               stop(causeBus)
             }.elsewhen(item === writes.length - 1) {
-              goto(next)
+              after
             }.otherwise {
               item := item + 1
             }
@@ -481,11 +486,13 @@ class CommandProcessor(
         }
       }
 
-      // 1. The tile's triangles
+      // 1. The tile's triangles: the first tile's here, the others' during the write-back before
       visStart.onEntry(
         visDone := False
       ) // the last done is acknowledged: a new edge comes
-      sendWrites(visStart, visStartWrite, visWait)
+      sendWrites(visStart, visStartWrite) {
+        when(hold)(goto(writeBackWait)).otherwise(goto(visWait))
+      }
 
       visWait.whenIsActive {
         when(visError) {
@@ -495,7 +502,7 @@ class CommandProcessor(
         }
       }
 
-      sendWrites(visAck, visAckWrite, settle)
+      sendWrites(visAck, visAckWrite)(goto(settle))
 
       // 2. Until everything is empty
       settle.onEntry(waitCycles := 0)
@@ -517,13 +524,16 @@ class CommandProcessor(
         }
       }
 
-      // 3. Write-back, clears, the next tile's setup
+      // 3. Write-back, clears, the next tile's setup, then its START: held before anything is sent
       writeBack.onEntry {
         tileDone := False
         zbufRose := 0
         zbufDone := 0
+        hold := !lastTile
       }
-      sendWrites(writeBack, writeBackWrites, writeBackWait)
+      sendWrites(writeBack, writeBackWrites) {
+        when(lastTile)(goto(writeBackWait)).otherwise(goto(visStart))
+      }
 
       // 4. Until both are done
       writeBackWait.whenIsActive {
@@ -534,9 +544,11 @@ class CommandProcessor(
         }
       }
 
-      sendWrites(tileAck, tileAckWrite, nextTileState)
+      sendWrites(tileAck, tileAckWrite)(goto(nextTileState))
 
+      // The next tile is already started: its triangles go on from here
       nextTileState.whenIsActive {
+        hold := False
         when(lastTile) {
           busy := False
           finished := True
@@ -545,7 +557,7 @@ class CommandProcessor(
           tileX := nextX
           tileY := nextY
           tile := nextTile
-          goto(visStart)
+          goto(visWait)
         }
       }
     }
@@ -559,6 +571,7 @@ class CommandProcessor(
   when(frame.finished && !softReset)(DONE := True)
   when(frame.failed && !softReset)(ERROR := True)
   BUSY := frame.busy
+  io.frontend_hold := frame.hold
   CAUSE := frame.cause
   TILE := frame.tile
   FRAME_CYCLES := frame.cycles

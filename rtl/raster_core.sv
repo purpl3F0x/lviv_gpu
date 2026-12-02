@@ -47,6 +47,10 @@ module raster_core (
     // * Four samples a pixel: any clock, set between frames * //
     input logic antialias,
 
+    // * The frontend keeps its output while high (any clock): the command processor's, during a
+    // write-back, for the next tile's triangles * //
+    input logic frontend_hold,
+
     // * Triangle input (frontend_clk) * //
     input  logic              valid_in,
     output logic              ready_out,
@@ -164,6 +168,14 @@ module raster_core (
   logic                  orchestrator_ready;
   orchestrator_data_in_t frontend_data;
 
+  // frontend_hold in this clock: nothing passes from the frontend to the orchestrator while high
+  (* ASYNC_REG = "true" *) logic [1:0] frontend_hold_q;
+  always_ff @(posedge frontend_clk) begin
+    if (!frontend_rst_n) frontend_hold_q <= '0;
+    else frontend_hold_q <= {frontend_hold_q[0], frontend_hold};
+  end
+  wire frontend_held = frontend_hold_q[1];
+
   raster_frontend u_frontend (
       .clk(frontend_clk),
       .rst_n(frontend_rst_n),
@@ -181,7 +193,7 @@ module raster_core (
       .valid_in(!input_fifo_empty),
       .ready_out(frontend_ready),
       .in_data(frontend_data_in_t'(input_fifo_data)),
-      .ready_in(orchestrator_ready),
+      .ready_in(orchestrator_ready && !frontend_held),
       .valid_out(frontend_valid),
       .out_data(frontend_data),
       .orchestrator_empty(orchestrator_empty),
@@ -201,7 +213,7 @@ module raster_core (
   thread_orchestrator u_orchestrator (
       .in_clk(frontend_clk),
       .in_rst_n(frontend_rst_n),
-      .valid_in(frontend_valid),
+      .valid_in(frontend_valid && !frontend_held),
       .ready_out(orchestrator_ready),
       .in_data(frontend_data),
       .clk(thread_clk),

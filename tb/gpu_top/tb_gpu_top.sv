@@ -599,11 +599,14 @@ module tb_gpu_top;
   end
 
   // The command processor's idle flags after the visibility DMA's done (from its acknowledge to
-  // the next tile's start): every unit empty for some cycles, then one busy again is a triangle
-  // between two units that no flag showed. The longest such run, against the CP's idle window.
+  // the next tile's start, during the write-back): every unit empty for some cycles, then one busy
+  // again is a triangle between two units that no flag showed. The longest such run, against the
+  // CP's idle window.
   int cp_idle_run, cp_false_idle_max;
   always @(posedge lpd_clk) begin
-    if (dut.u_cp.frame_sequencer_stateReg < 4'd4) cp_idle_run <= 0;  // up to visWait
+    if (dut.u_cp.frame_sequencer_stateReg < 4'd4 ||  // up to visWait
+        dut.u_cp.frame_sequencer_stateReg > 4'd7 && dut.u_cp.frame_hold)  // the next tile's
+      cp_idle_run <= 0;
     else if (dut.u_cp.frame_unitsIdle) cp_idle_run <= cp_idle_run + 1;
     else begin
       if (cp_idle_run > cp_false_idle_max) cp_false_idle_max <= cp_idle_run;

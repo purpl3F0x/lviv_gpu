@@ -432,5 +432,5 @@
     edge((0, 0), (1.5, 0), "->", label: "/128b", label-side: center),
     outstanding((0, 0), (1.5, 0), 8, 12),
   ),
-  [AXI link, 128-bit data:\ up to 8 read and 12 write transactions outstanding],
+  [AXI link, 128-bit data:\ up to 8 read & 12 write transactions outstanding],
 ))

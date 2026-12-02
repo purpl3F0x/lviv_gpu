@@ -16,7 +16,7 @@ case class AxiVisibilityDmaConfig(
     axiDataWidth: Int = 128, // AXI4 Read Master data width (a power of 2): visibility bits a beat
     bttWidth: Int = 19, // DataMover BTT (Bytes To Transfer) width (up to 23 bits)
     defaultBttLimit: Int = 4096, // BTT_LIMIT's reset value, triangles a command
-    maxTiles: Int = 64, // Tiles a frame can have (TILE_COUNT up to this)
+    maxTiles: Int = 256, // Tiles a frame can have (TILE_COUNT up to this)
     triangleSizeBytes: Int = 96, // Triangle data footprint in bytes (96 B: odd triangles start 32 B into a 64 B beat)
     maxOutstandingReads: Int = 8, // Max outstanding AXI4 Read address transactions
     cmdFifoDepth: Int = 64, // Depth of DataMover command FIFO (64 entries reduces backpressure)
@@ -1006,7 +1006,7 @@ object AxiVisibilityDmaVerilog {
       axiDataWidth = 128, // 128-bit AXI Read Master: 128 triangles a clock
       bttWidth = 19, // Configurable up to 23 bits
       defaultBttLimit = 4096,
-      maxTiles = 64,
+      maxTiles = 256,
       triangleSizeBytes = 96,
       maxOutstandingReads = 8,
       cmdFifoDepth = 64,

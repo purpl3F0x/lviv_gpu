@@ -12,7 +12,7 @@
 
 // The GPU's (sdk/include/gpu_map.h, which needs the BSP)
 #define GPU_TILE 128
-#define GPU_TILES 64
+#define GPU_TILES 256
 #define TEXTURES 128
 #define TEXTURE_MAX_LOG2 11
 
@@ -80,6 +80,11 @@ static _Alignas(64) float tile_z[TILE * TILE];
 
 // Each tile's triangles, from bin_start[tile] to bin_start[tile + 1] in binned (an entry for each
 // tile a triangle's box takes); its GPU tile
+// With four samples a pixel (gpu_frame_t's antialias) a tile is drawn once for each: the sample's
+// place from the pixel's center, in SUBPIXELs, and the sum of the four
+static int sample_x, sample_y;
+static uint16_t tile_sum[TILE * TILE][4];
+
 static uint32_t *binned;     // on the heap: room_for
 static uint32_t binned_room; // its entries
 static uint32_t bin_start[TILES + 1], bin_fill[TILES];
@@ -403,8 +408,8 @@ static void draw_triangle_scalar(const gpu_triangle_t *t, const box_t *box)
     int64_t x[3], y[3];
     for (int k = 0; k < 3; k++)
     {
-        x[k] = fixed(v[k].x) - (int64_t)box->x0 * SUBPIXEL;
-        y[k] = fixed(v[k].y) - (int64_t)box->y0 * SUBPIXEL;
+        x[k] = fixed(v[k].x) - (int64_t)box->x0 * SUBPIXEL - sample_x;
+        y[k] = fixed(v[k].y) - (int64_t)box->y0 * SUBPIXEL - sample_y;
     }
     // Counter-clockwise on the screen only, as the core draws them
     const int64_t area = edge(x[0], y[0], x[1], y[1], x[2], y[2]);
@@ -521,8 +526,8 @@ static void setup_batch(const gpu_triangle_t *const *t, int n, const box_t *box,
     vi X[3], Y[3];
     for (int k = 0; k < 3; k++)
     {
-        X[k] = vi_sub(vf_round(vf_mul(vf_load(f[k][0]), scale)), vi_set1(box->x0 * SUBPIXEL));
-        Y[k] = vi_sub(vf_round(vf_mul(vf_load(f[k][1]), scale)), vi_set1(box->y0 * SUBPIXEL));
+        X[k] = vi_sub(vf_round(vf_mul(vf_load(f[k][0]), scale)), vi_set1(box->x0 * SUBPIXEL + sample_x));
+        Y[k] = vi_sub(vf_round(vf_mul(vf_load(f[k][1]), scale)), vi_set1(box->y0 * SUBPIXEL + sample_y));
     }
 
     // The edges, e(x, y) = A x + B y + C: 0 from vertex 1 to 2, 1 from 2 to 0, 2 from 0 to 1
@@ -852,16 +857,18 @@ static int room_for(uint32_t n)
 
 gpu_status_t sw_raster_frame(const gpu_frame_t *frame)
 {
-    const uint32_t gpu_across = (frame->width + GPU_TILE - 1) / GPU_TILE;
-    const uint32_t gpu_down = (frame->height + GPU_TILE - 1) / GPU_TILE;
+    // The GPU's tiles: half the size with four samples a pixel
+    const int gpu_tile = frame->antialias ? GPU_TILE / 2 : GPU_TILE;
+    const uint32_t gpu_across = (frame->width + (uint32_t)gpu_tile - 1) / (uint32_t)gpu_tile;
+    const uint32_t gpu_down = (frame->height + (uint32_t)gpu_tile - 1) / (uint32_t)gpu_tile;
     const uint32_t gpu_tiles = gpu_across * gpu_down;
-    if (gpu_across == 0 || gpu_down == 0 || gpu_tiles > GPU_TILES)
+    if (gpu_across == 0 || gpu_down == 0 || gpu_tiles > GPU_TILES || gpu_tile % TILE != 0)
         return GPU_BAD_SIZE;
     const int width = (int)frame->width, height = (int)frame->height;
     const int across = (width + TILE - 1) / TILE, tiles = across * ((height + TILE - 1) / TILE);
     for (int i = 0; i < tiles; i++)
     {
-        bin_gpu_tile[i] = i / across * TILE / GPU_TILE * (int)gpu_across + i % across * TILE / GPU_TILE;
+        bin_gpu_tile[i] = i / across * TILE / gpu_tile * (int)gpu_across + i % across * TILE / gpu_tile;
         bin_fill[i] = 0;
     }
 
@@ -912,21 +919,40 @@ gpu_status_t sw_raster_frame(const gpu_frame_t *frame)
             continue;
         }
 
-        for (int k = 0; k < TILE * TILE; k++)
+        // The GPU's samples, as its orchestrator places them: the grid turned by atan(1/2)
+        static const int8_t samples[4][2] = {{-2, -6}, {6, -2}, {-6, 2}, {2, 6}};
+        const int passes = frame->antialias ? 4 : 1;
+        for (int pass = 0; pass < passes; pass++)
         {
-            tile_color[k] = frame->clear_color;
-            tile_z[k] = 1.0f;
-        }
-        if (all_binned)
-            for (uint32_t k = bin_start[i]; k < bin_start[i + 1]; k++)
-                add_triangle(&frame->triangles[binned[k]], &box, width, height);
-        else
-            for (uint32_t t = 0; t < frame->triangle_count; t++)
-                if (gpu_frame_visible(frame, gpu_tiles, bin_gpu_tile[i], t))
-                    add_triangle(&frame->triangles[t], &box, width, height);
+            sample_x = frame->antialias ? samples[pass][0] * SUBPIXEL / 16 : 0;
+            sample_y = frame->antialias ? samples[pass][1] * SUBPIXEL / 16 : 0;
+            for (int k = 0; k < TILE * TILE; k++)
+            {
+                tile_color[k] = frame->clear_color;
+                tile_z[k] = 1.0f;
+            }
+            if (all_binned)
+                for (uint32_t k = bin_start[i]; k < bin_start[i + 1]; k++)
+                    add_triangle(&frame->triangles[binned[k]], &box, width, height);
+            else
+                for (uint32_t t = 0; t < frame->triangle_count; t++)
+                    if (gpu_frame_visible(frame, gpu_tiles, bin_gpu_tile[i], t))
+                        add_triangle(&frame->triangles[t], &box, width, height);
 #if SW_LANES
-        flush(&box);
+            flush(&box);
 #endif
+            if (!frame->antialias)
+                break;
+            // The mean, as the tile DMA rounds it
+            for (int k = 0; k < TILE * TILE; k++)
+                for (int c = 0; c < 4; c++)
+                    tile_sum[k][c] = (uint16_t)((pass ? tile_sum[k][c] : 2) + channel(tile_color[k], 8 * c));
+            if (pass == 3)
+                for (int k = 0; k < TILE * TILE; k++)
+                    tile_color[k] = (uint32_t)(tile_sum[k][0] >> 2) | (uint32_t)(tile_sum[k][1] >> 2) << 8 |
+                                    (uint32_t)(tile_sum[k][2] >> 2) << 16 | (uint32_t)(tile_sum[k][3] >> 2) << 24;
+        }
+        sample_x = sample_y = 0;
         write_tile(frame, &box);
     }
     return GPU_OK;

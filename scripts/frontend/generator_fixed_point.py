@@ -208,6 +208,8 @@ class Fx14_10(Value):
         "uint12_to_fx14_10": 0,
         "uint14_to_fx14_10": 0,
         "uint14_to_fx14_10_pixel_center": 0,
+        "uint14_to_fx14_10_first_x": 0,
+        "uint14_to_fx14_10_first_y": 0,
         "fx14_10_to_uint12": 0,
         "fx_bbox_min_even": 0,
         "fx_bbox_max_odd": 0,
@@ -465,6 +467,13 @@ def uint14_to_fx14_10_pixel_center(value: UInt14) -> Fx14_10:
     return _record_custom("uint14_to_fx14_10_pixel_center", Fx14_10, value)
 
 
+def uint14_to_fx14_10_first_sample(value: UInt14, aa: UInt1, axis: str) -> Fx14_10:
+    """The box's first pixel's center; with four samples a pixel (aa), the point they are reached from."""
+    if not isinstance(value, UInt14) or not isinstance(aa, UInt1) or axis not in ("x", "y"):
+        raise TypeError("uint14_to_fx14_10_first_sample() expects a UInt14, a UInt1 and an axis.")
+    return _record_custom(f"uint14_to_fx14_10_first_{axis}", Fx14_10, value, aa)
+
+
 def fx_bbox_min_even(value: Fx14_10) -> Fx14_10:
     if not isinstance(value, Fx14_10):
         raise TypeError("fx_bbox_min_even() expects an Fx14_10 value.")
@@ -510,11 +519,12 @@ def int_max(a: UInt14, b: UInt14) -> UInt14:
 
 
 def tri_bb_aligned_boundries(
-    x0: Fx14_10, x1: Fx14_10, x2: Fx14_10
+    x0: Fx14_10, x1: Fx14_10, x2: Fx14_10, aa: UInt1
 ) -> tuple[UInt14, UInt14]:
-    if any(not isinstance(value, Fx14_10) for value in (x0, x1, x2)):
-        raise TypeError("tri_bb_aligned_boundries() expects Fx14_10 arguments.")
-    operation = _record_custom("tri_bb_aligned_boundries", UInt14, x0, x1, x2)
+    """Whole 2 x 2 groups; with four samples a pixel (aa), whole pixels."""
+    if any(not isinstance(value, Fx14_10) for value in (x0, x1, x2)) or not isinstance(aa, UInt1):
+        raise TypeError("tri_bb_aligned_boundries() expects Fx14_10 arguments and a UInt1.")
+    operation = _record_custom("tri_bb_aligned_boundries", UInt14, x0, x1, x2, aa)
     return (
         operation.graph.output(operation, "min"),
         operation.graph.output(operation, "max"),
@@ -539,7 +549,7 @@ def _uint12_to_local_quad(value: UInt12, result_type, tile_addr_parameter: str):
         result_type.KIND,
         operands=(value,),
         producer=value if value.op is not None else value.producer,
-        bit_slice=(f"{tile_addr_parameter}", 1),
+        bit_slice=(f"{tile_addr_parameter}", 1, "in_aa"),
     )
 
 
@@ -1413,8 +1423,9 @@ def export_pipeline_rtl(
             producer = value.producer
             signal = f"n_{producer.name}"
             if value.bit_slice is not None:
-                high, low = value.bit_slice
-                signal += f"[{high}:{low}]"
+                high, low, pixels = value.bit_slice
+                # A 2 x 2 group's address in the tile; with four samples a pixel, a pixel's
+                signal = f"({pixels} ? {signal}[{high}-1:0] : {signal}[{high}:{low}])"
             else:
                 signal = f"n_{producer.name}_{value.output_port}"
             return signal, ends[producer]
@@ -1538,7 +1549,7 @@ def export_pipeline_rtl(
             )
             logic.append(
                 f"tri_bb_aligned_boundries #(.WIDTH(24), .FRACTIONAL(10)) u_{value.name} "
-                f"(.clk(clk), .clken(clken), .a({operands[0]}), .b({operands[1]}), "
+                f"(.clk(clk), .clken(clken), .aa({operands[3]}), .a({operands[0]}), .b({operands[1]}), "
                 f".c({operands[2]}), .min_val({name}_min), .max_val({name}_max));"
             )
         elif value.op in ("int_min", "int_max"):
@@ -1564,9 +1575,16 @@ def export_pipeline_rtl(
             "uint12_to_uint14",
             "uint14_to_uint12",
             "uint14_to_fx14_10_pixel_center",
+            "uint14_to_fx14_10_first_x",
+            "uint14_to_fx14_10_first_y",
         ):
             operand = operands[0]
+            first = operands[1] if len(operands) > 1 else "1'b0"
             expressions = {
+                # 0.5; with four samples a pixel 0.125 across and 0.375 down, the point the
+                # orchestrator's lanes reach their samples from
+                "uint14_to_fx14_10_first_x": f"{{{operand}, {first} ? 10'd128 : 10'd512}}",
+                "uint14_to_fx14_10_first_y": f"{{{operand}, {first} ? 10'd384 : 10'd512}}",
                 "uint12_to_uint14": f"{{2'b0, {operand}}}",
                 "uint14_to_uint12": f"{operand}[11:0]",
                 "uint14_to_fx14_10_pixel_center": f"{{{operand}, 1'b1, 9'b0}}",
@@ -1670,7 +1688,9 @@ def raster_frontend(
     v1_v: Float,
     v2_u: Float,
     v2_v: Float,
+    aa: UInt1,
 ):
+    aa.as_batch_constant()
     bin_min_x.as_batch_constant()
     bin_min_y.as_batch_constant()
     bin_max_x.as_batch_constant()
@@ -1695,8 +1715,8 @@ def raster_frontend(
     )
     invArea = 1.0 / fx28_20_to_fp32(area)
 
-    tri_min_x, tri_max_x = tri_bb_aligned_boundries(v0_x_fx, v1_x_fx, v2_x_fx)
-    tri_min_y, tri_max_y = tri_bb_aligned_boundries(v0_y_fx, v1_y_fx, v2_y_fx)
+    tri_min_x, tri_max_x = tri_bb_aligned_boundries(v0_x_fx, v1_x_fx, v2_x_fx, aa)
+    tri_min_y, tri_max_y = tri_bb_aligned_boundries(v0_y_fx, v1_y_fx, v2_y_fx, aa)
 
     bin_min_x_u14 = uint12_to_uint14(bin_min_x)
     bin_min_y_u14 = uint12_to_uint14(bin_min_y)
@@ -1707,8 +1727,8 @@ def raster_frontend(
     bb_max_x_u14 = int_min(tri_max_x, bin_max_x_u14)
     bb_max_y_u14 = int_min(tri_max_y, bin_max_y_u14)
 
-    p_min_x = uint14_to_fx14_10_pixel_center(bb_min_x_u14)
-    p_min_y = uint14_to_fx14_10_pixel_center(bb_min_y_u14)
+    p_min_x = uint14_to_fx14_10_first_sample(bb_min_x_u14, aa, "x")
+    p_min_y = uint14_to_fx14_10_first_sample(bb_min_y_u14, aa, "y")
 
     w0 = register(
         fx14_10_mul(

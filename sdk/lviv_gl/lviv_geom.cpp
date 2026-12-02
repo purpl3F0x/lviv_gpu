@@ -121,7 +121,7 @@ struct screen_vertex_t
 static const int CLIP_MAX = 9;
 
 int lviv_geom_begin(lviv_geom_t *g, gpu_triangle_t *triangles, uint64_t *visibility, uint32_t capacity, int width,
-                    int height)
+                    int height, int antialias)
 {
     g->triangles = triangles;
     g->visibility = visibility;
@@ -130,8 +130,10 @@ int lviv_geom_begin(lviv_geom_t *g, gpu_triangle_t *triangles, uint64_t *visibil
     g->dropped = 0;
     g->width = width;
     g->height = height;
-    g->tiles_x = (width + LVIV_TILE_SIZE - 1) / LVIV_TILE_SIZE;
-    g->tiles_y = (height + LVIV_TILE_SIZE - 1) / LVIV_TILE_SIZE;
+    g->antialias = antialias != 0;
+    g->tile_size = antialias ? LVIV_TILE_SIZE / 2 : LVIV_TILE_SIZE;
+    g->tiles_x = (width + g->tile_size - 1) / g->tile_size;
+    g->tiles_y = (height + g->tile_size - 1) / g->tile_size;
     if (g->tiles_x * g->tiles_y > LVIV_MAX_TILES)
         return -1;
     for (int t = 0; t < LVIV_MAX_TILES; t++)
@@ -307,47 +309,57 @@ static int64_t edge(fixed_xy_t a, fixed_xy_t b, fixed_xy_t c)
 // odd. Binned by its float positions instead, a triangle starting within 1/2048 of a pixel below a
 // tile boundary would go to the tile before, which this box misses: the frontend's box clamped to
 // that tile is then empty, its width in the tile wraps to the whole tile, and the triangle is drawn
-// there a tile to the side.
-static int frontend_min(const int32_t n)
+// there a tile to the side. snap: 1, or 0 with four samples a pixel (the box is then whole pixels).
+static int frontend_min(const int32_t n, const int snap)
 {
-    return (n >> 10) & ~1; // floor(n / 1024), clear bit 0
+    return (n >> 10) & ~snap; // floor(n / 1024), clear bit 0
 }
 
-static int frontend_max(const int32_t n)
+static int frontend_max(const int32_t n, const int snap)
 {
-    return (n >> 10) | 1; // floor(n / 1024), set bit 0
+    return (n >> 10) | snap; // floor(n / 1024), set bit 0
 }
 
-// The tiles the triangle goes to, with the low-resolution z updated; q: its x and y in the
-// frontend's fixed point
-static uint64_t bin(lviv_geom_t &g, const lviv_state_t &s, const screen_vertex_t *v, const fixed_xy_t *q)
+// The tiles a triangle goes to, a bit each
+struct tiles_t
 {
-    const int min_x = std::max(0, frontend_min(std::min({q[0].x, q[1].x, q[2].x})));
-    const int max_x = std::min(g.width - 1, frontend_max(std::max({q[0].x, q[1].x, q[2].x})));
-    const int min_y = std::max(0, frontend_min(std::min({q[0].y, q[1].y, q[2].y})));
-    const int max_y = std::min(g.height - 1, frontend_max(std::max({q[0].y, q[1].y, q[2].y})));
+    uint64_t word[LVIV_MAX_TILES / 64];
+};
+
+// The tiles the triangle goes to (false: none), with the low-resolution z updated; q: its x and y
+// in the frontend's fixed point
+static bool bin(lviv_geom_t &g, const lviv_state_t &s, const screen_vertex_t *v, const fixed_xy_t *q, tiles_t &tiles)
+{
+    const int snap = !g.antialias, size = g.tile_size;
+    const int min_x = std::max(0, frontend_min(std::min({q[0].x, q[1].x, q[2].x}), snap));
+    const int max_x = std::min(g.width - 1, frontend_max(std::max({q[0].x, q[1].x, q[2].x}), snap));
+    const int min_y = std::max(0, frontend_min(std::min({q[0].y, q[1].y, q[2].y}), snap));
+    const int max_y = std::min(g.height - 1, frontend_max(std::max({q[0].y, q[1].y, q[2].y}), snap));
+    tiles = {};
     if (min_x > max_x || min_y > max_y)
-        return 0;
+        return false;
 
     const float min_z = std::fmin(std::fmin(v[0].position.z, v[1].position.z), v[2].position.z);
     const float max_z = std::fmax(std::fmax(v[0].position.z, v[1].position.z), v[2].position.z);
 
-    uint64_t mask = 0;
-    for (int ty = min_y / LVIV_TILE_SIZE; ty <= max_y / LVIV_TILE_SIZE; ty++)
+    bool any = false;
+    for (int ty = min_y / size; ty <= max_y / size; ty++)
     {
-        for (int tx = min_x / LVIV_TILE_SIZE; tx <= max_x / LVIV_TILE_SIZE; tx++)
+        for (int tx = min_x / size; tx <= max_x / size; tx++)
         {
             const int tile = ty * g.tiles_x + tx;
             if (s.lrz && min_z > g.lrz[tile])
                 continue; // behind what covers the tile
-            mask |= 1ull << tile;
+            tiles.word[tile / 64] |= 1ull << (tile % 64);
+            any = true;
             if (!s.lrz)
                 continue;
 
             // Covering the tile wholly, the core drawing each of its pixels: its corner pixels'
-            // centers inside
-            const int32_t left = (tx * LVIV_TILE_SIZE << 10) + 512, right = left + ((LVIV_TILE_SIZE - 1) << 10);
-            const int32_t top = (ty * LVIV_TILE_SIZE << 10) + 512, bottom = top + ((LVIV_TILE_SIZE - 1) << 10);
+            // centers inside; with four samples a pixel, the tile's own corners
+            const int32_t in = g.antialias ? 0 : 512, span = (g.antialias ? size : size - 1) << 10;
+            const int32_t left = (tx * size << 10) + in, right = left + span;
+            const int32_t top = (ty * size << 10) + in, bottom = top + span;
             const fixed_xy_t corners[4] = {{left, top}, {right, top}, {left, bottom}, {right, bottom}};
             bool covers = true;
             for (int c = 0; c < 4 && covers; c++)
@@ -357,7 +369,7 @@ static uint64_t bin(lviv_geom_t &g, const lviv_state_t &s, const screen_vertex_t
                 g.lrz[tile] = std::fmin(g.lrz[tile], max_z);
         }
     }
-    return mask;
+    return any;
 }
 
 // The triangle on the screen as the GPU sees it, its x and y in the frontend's fixed point (q): its
@@ -374,16 +386,17 @@ static int64_t screen_area(const lviv_state_t &s, const fixed_xy_t *q)
     return area;
 }
 
-// The tiles the triangle goes to, or none if it is in none or there is no room for it (dropped)
-static uint64_t place(lviv_geom_t &g, const lviv_state_t &s, const screen_vertex_t *v, const fixed_xy_t *q)
+// The tiles the triangle goes to; false if it is in none or there is no room for it (dropped)
+static bool place(lviv_geom_t &g, const lviv_state_t &s, const screen_vertex_t *v, const fixed_xy_t *q, tiles_t &tiles)
 {
-    const uint64_t mask = bin(g, s, v, q);
-    if (mask && g.count == g.capacity)
+    if (!bin(g, s, v, q, tiles))
+        return false;
+    if (g.count == g.capacity)
     {
         g.dropped++;
-        return 0;
+        return false;
     }
-    return mask;
+    return true;
 }
 
 static inline void zero_line(void *line)
@@ -414,7 +427,7 @@ static uint8_t mip_entry(const lviv_state_t &s, const screen_vertex_t *v)
     return level ? s.mip_id[level - 1] : s.tex_id;
 }
 
-static void record(lviv_geom_t &g, const lviv_state_t &s, const screen_vertex_t *v, uint64_t mask)
+static void record(lviv_geom_t &g, const lviv_state_t &s, const screen_vertex_t *v, const tiles_t &in)
 {
     gpu_triangle_t *t = &g.triangles[g.count];
     std::memset(t, 0, sizeof *t);
@@ -436,11 +449,12 @@ static void record(lviv_geom_t &g, const lviv_state_t &s, const screen_vertex_t 
     if (bit % 512 == 0)
         for (size_t tile = 0; tile < tiles; tile++)
             zero_line(word + (tile << GPU_VISIBILITY_PAGE_SHIFT));
-    for (; mask; mask &= mask - 1)
-    {
-        const size_t tile = (size_t)__builtin_ctzll(mask);
-        *reinterpret_cast<uint64_t *>(word + (tile << GPU_VISIBILITY_PAGE_SHIFT)) |= uint64_t(1) << (bit % 64);
-    }
+    for (size_t k = 0; k * 64 < tiles; k++)
+        for (uint64_t mask = in.word[k]; mask; mask &= mask - 1)
+        {
+            const size_t tile = k * 64 + (size_t)__builtin_ctzll(mask);
+            *reinterpret_cast<uint64_t *>(word + (tile << GPU_VISIBILITY_PAGE_SHIFT)) |= uint64_t(1) << (bit % 64);
+        }
 }
 
 void lviv_geom_vertex(const lviv_geom_t *g, const lviv_state_t *s, const lviv_vertex_t *v, lviv_shaded_t *o)
@@ -494,12 +508,12 @@ void lviv_geom_shaded_triangle(lviv_geom_t *g, const lviv_state_t *s, lviv_shade
         screen_vertex_t sv[3];
         for (int k = 0; k < 3; k++)
             sv[k] = {to_glm(v[k]->screen), to_glm(v[k]->in.texcoord), 0};
-        const uint64_t mask = place(*g, *s, sv, q);
-        if (!mask)
+        tiles_t tiles;
+        if (!place(*g, *s, sv, q, tiles))
             return;
         for (int k = 0; k < 3; k++)
             sv[k].color = lit(*g, *s, *v[k]);
-        record(*g, *s, sv, mask);
+        record(*g, *s, sv, tiles);
         return;
     }
 
@@ -535,9 +549,9 @@ void lviv_geom_shaded_triangle(lviv_geom_t *g, const lviv_state_t *s, lviv_shade
             std::swap(sv[1], sv[2]);
             std::swap(q[1], q[2]);
         }
-        const uint64_t mask = place(*g, *s, sv, q);
-        if (mask)
-            record(*g, *s, sv, mask);
+        tiles_t tiles;
+        if (place(*g, *s, sv, q, tiles))
+            record(*g, *s, sv, tiles);
     }
 }
 

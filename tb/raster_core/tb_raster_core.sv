@@ -91,6 +91,7 @@ module tb_raster_core #(
   end
 
   raster_core dut (
+      .antialias(1'b0),
       .frontend_clk(clk),
       .frontend_rst_n(rst_n),
       .thread_clk(clk),

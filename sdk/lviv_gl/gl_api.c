@@ -66,18 +66,22 @@ static struct
     gpu_triangle_t *triangles;
     uint64_t *visibility;
     uint32_t capacity;
+    size_t frame_bytes;
     lviv_geom_t geom;
     lviv_state_t state; // what lviv_geom draws with, kept up to date with the GL state
     int matrices_dirty;
     uint32_t dropped; // geom.dropped when the frame started
     uint32_t last_triangles;
-    int last_ok; // the last frame rendered: its triangles are on the GPU's side
+    int last_ok;               // the last frame rendered: its triangles are on the GPU's side
+    uint64_t *last_visibility; // and where its bitmap is, and whether it had four samples a pixel
+    int last_antialias;
 
     GLenum matrix_mode;
     lviv_mat4_t modelview[MODELVIEW_DEPTH], projection[PROJECTION_DEPTH];
     int modelview_top, projection_top;
 
     int depth_test, cull_face, lighting, blend, texture_2d, normalize;
+    int multisample; // GL_MULTISAMPLE: the next frame's (gl.geom.antialias is this frame's)
     int light_on[LVIV_MAX_LIGHTS];
     GLenum cull_mode, front_face, depth_func, sfactor, dfactor, tex_env;
     lviv_light_t lights[LVIV_MAX_LIGHTS]; // GL_LIGHT0 + i, positions in eye space
@@ -301,11 +305,35 @@ static void build_mipmaps(void)
     update_state();
 }
 
+// The frame memory for a frame: the records, then their bitmap from the next page; the spare, a
+// part chunk's bits and that page. A bit a tile, in 64s: four times the tiles with four samples a
+// pixel, so fewer triangles
+static void layout(int antialias)
+{
+    const int size = antialias ? LVIV_TILE_SIZE / 2 : LVIV_TILE_SIZE;
+    const size_t tiles = (size_t)((gl.width + size - 1) / size) * (size_t)((gl.height + size - 1) / size);
+    const size_t most = (tiles + 63) / 64 * 64, page = (size_t)1 << GPU_VISIBILITY_PAGE_SHIFT;
+    const size_t spare = (most + 1) * page, each = GPU_TRIANGLE_BYTES + most / 8;
+    const size_t n = gl.frame_bytes > spare ? (gl.frame_bytes - spare) / each : 0;
+    gl.capacity = n > UINT32_MAX ? UINT32_MAX : (uint32_t)n;
+    gl.visibility = (uint64_t *)(((uintptr_t)(gl.triangles + gl.capacity) + page - 1) & ~(uintptr_t)(page - 1));
+}
+
+// The frame's buffers; 0, or -1 if it has no room for a triangle or more tiles than the GPU takes
+static int start_frame(int antialias)
+{
+    layout(antialias);
+    if (gl.capacity == 0)
+        return -1;
+    return lviv_geom_begin(&gl.geom, gl.triangles, gl.visibility, gl.capacity, gl.width, gl.height, antialias);
+}
+
 static void begin_frame(void)
 {
     if (gl.mips_dirty)
         build_mipmaps();
-    lviv_geom_begin(&gl.geom, gl.triangles, gl.visibility, gl.capacity, gl.width, gl.height);
+    if (start_frame(gl.multisample) != 0)
+        start_frame(0); // as lviv_gl_init took it
     gl.dropped = 0;
     gl.matrices_dirty = 1;
 }
@@ -318,14 +346,9 @@ int lviv_gl_init(gpu_t *gpu, int width, int height, void *frame_memory, size_t f
     gl.gpu = gpu;
     gl.width = width;
     gl.height = height;
-    // The records, then their bitmap from the next page; the spare, a part chunk's bits and that page
-    const size_t spare = ((size_t)LVIV_MAX_TILES + 1) << GPU_VISIBILITY_PAGE_SHIFT;
-    const size_t n = frame_bytes > spare ? (frame_bytes - spare) / LVIV_GL_TRIANGLE_BYTES : 0;
-    gl.capacity = n > UINT32_MAX ? UINT32_MAX : (uint32_t)n;
     gl.triangles = frame_memory;
-    const size_t page = (size_t)1 << GPU_VISIBILITY_PAGE_SHIFT;
-    gl.visibility = (uint64_t *)(((uintptr_t)(gl.triangles + gl.capacity) + page - 1) & ~(uintptr_t)(page - 1));
-    if (gl.capacity == 0 || lviv_geom_begin(&gl.geom, gl.triangles, gl.visibility, gl.capacity, width, height) != 0)
+    gl.frame_bytes = frame_bytes;
+    if (start_frame(0) != 0)
         return -1;
 
     gl.matrix_mode = GL_MODELVIEW;
@@ -363,19 +386,26 @@ int lviv_gl_init(gpu_t *gpu, int width, int height, void *frame_memory, size_t f
     return 0;
 }
 
-// The first count triangles of the frame memory, into target; then the next frame
-static gpu_status_t render(uint32_t count, int unchanged, uint32_t *target, uint32_t stride, uint32_t *failed_tile)
+// The first count triangles of the frame memory, into target; then the next frame. again: the last
+// frame's, as it left them
+static gpu_status_t render(uint32_t count, int again, uint32_t *target, uint32_t stride, uint32_t *failed_tile)
 {
+    if (!again)
+    {
+        gl.last_visibility = gl.visibility;
+        gl.last_antialias = gl.geom.antialias;
+    }
     const gpu_frame_t f = {
         .triangles = gl.triangles,
-        .visibility = gl.visibility,
+        .visibility = gl.last_visibility,
         .triangle_count = count,
         .frame = target,
         .stride = stride,
         .width = (uint32_t)gl.width,
         .height = (uint32_t)gl.height,
         .clear_color = gl.frame_clear_color,
-        .triangles_unchanged = unchanged,
+        .triangles_unchanged = again && gl.last_ok,
+        .antialias = gl.last_antialias,
     };
     uint32_t tile;
     gl.last_triangles = count;
@@ -396,7 +426,7 @@ gpu_status_t lviv_gl_frame_again(uint32_t *target, uint32_t stride, uint32_t *fa
 {
     if (gl.geom.count)
         return render(gl.geom.count, 0, target, stride, failed_tile);
-    return render(gl.last_triangles, gl.last_ok, target, stride, failed_tile);
+    return render(gl.last_triangles, 1, target, stride, failed_tile);
 }
 
 uint32_t lviv_gl_triangles(void)
@@ -431,6 +461,8 @@ static int *capability(GLenum cap)
         return &gl.lighting;
     case GL_BLEND:
         return &gl.blend;
+    case GL_MULTISAMPLE:
+        return &gl.multisample;
     case GL_TEXTURE_2D:
         return &gl.texture_2d;
     case GL_NORMALIZE: // normals are always normalized

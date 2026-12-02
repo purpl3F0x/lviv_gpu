@@ -8,6 +8,7 @@ import gpu_types_pkg::*;
 // empty) and warm (what the first left in them, as frame after frame on the board).
 //   +SCENE=        lviv_gl_test's OUT.hex (triangles); its textures from OUT_textures.hex next to it
 //   +OUT=          the image (TGA, default scene.tga)
+//   +AA            four samples a pixel (a scene from lviv_gl_test's aa): tiles of 64 x 64 pixels
 //   +TRACE_READS=  a file of the threads' texture reads (frame, thread, address)
 // DDR (the L2's master, 512-bit on mem_clk): bursts served in their order, each one's first beat
 // +LAT_MIN..+LAT_MAX mem clocks (30..50) after its address, then a beat every 1 + BEAT_GAP mem
@@ -17,8 +18,7 @@ import gpu_types_pkg::*;
 // line of them.
 module tb_l2_scene;
   localparam int TriangleStride = 96;
-  localparam int TilesX = 10, TilesY = 6;
-  localparam int Width = TilesX * TILE_SIZE_X;
+  localparam int Width = 10 * TILE_SIZE_X;
   localparam int Height = 720;
   localparam int RowBytes = Width * 4;
   localparam logic [31:0] ClearColor = 32'hFF636363;
@@ -28,7 +28,7 @@ module tb_l2_scene;
   localparam logic [31:0] VbBase = 32'h0000_1000;
   localparam logic [31:0] TriBase = 32'h0000_8000;
   localparam logic [31:0] ImgBase = 32'h0002_0000;
-  localparam int VbAddrW = 21, TriAddrW = 24, ImgAddrW = 22, TexWordsW = 24;
+  localparam int VbAddrW = 25, TriAddrW = 24, ImgAddrW = 22, TexWordsW = 24;
   localparam int MaxTriangles = ((1 << TriAddrW) - int'(TriBase)) / TriangleStride;
 
   // Control map (tb_gpu_top's)
@@ -660,17 +660,19 @@ module tb_l2_scene;
   // -------------------------------------------------------------------------
 
   int triangles;
+  bit aa;  // +AA
+  int tile_size, tiles_x, tiles_y;
 
   // Triangle t's word of the tile's visibility
   function automatic logic [31:0] visibility_word(input int tile, input int t);
-    return VbBase + 32'((t / 32768 * TilesX * TilesY + tile) * 4096 + t % 32768 / 128 * 16);
+    return VbBase + 32'((t / 32768 * tiles_x * tiles_y + tile) * 4096 + t % 32768 / 128 * 16);
   endfunction
 
   // Per line, the tile mask, then the record as 24 words in memory order; straight into the
   // memories, the mask's bits to their tiles' 4 KiB chunks. Noise past the last triangle.
   task automatic load_scene(input string path);
     int fd;
-    logic [63:0] mask;
+    logic [255:0] mask;
     logic [31:0] word, a;
     fd = $fopen(path, "r");
     if (fd == 0) $fatal(1, "cannot open scene %s", path);
@@ -678,7 +680,7 @@ module tb_l2_scene;
     while ($fscanf(fd, "%h", mask) == 1) begin
       if (triangles == MaxTriangles)
         $fatal(1, "scene %s: more than %0d triangles", path, MaxTriangles);
-      for (int tile = 0; tile < TilesX * TilesY; tile++) begin
+      for (int tile = 0; tile < tiles_x * tiles_y; tile++) begin
         a = visibility_word(tile, triangles);
         u_vb_ram.mem[a[VbAddrW-1:4]][triangles % 128] = mask[tile];
       end
@@ -692,7 +694,7 @@ module tb_l2_scene;
     end
     $fclose(fd);
     if (triangles % 128 != 0)
-      for (int tile = 0; tile < TilesX * TilesY; tile++) begin
+      for (int tile = 0; tile < tiles_x * tiles_y; tile++) begin
         a = visibility_word(tile, triangles);
         for (int b = triangles % 128; b < 128; b++) u_vb_ram.mem[a[VbAddrW-1:4]][b] = 1'($urandom());
       end
@@ -800,18 +802,18 @@ module tb_l2_scene;
     axi_write(VisTriBase, TriBase);
     axi_write(VisTriCount, triangles);
     axi_write(VisTileIndex, 32'h0);
-    axi_write(VisTileCount, TilesX * TilesY);
+    axi_write(VisTileCount, tiles_x * tiles_y);
     axi_write(TileBase, ImgBase);
     axi_write(TileStride, RowBytes);
-    axi_write(TileTilesX, TilesX);
-    axi_write(TileTilesY, TilesY);
+    axi_write(TileTilesX, tiles_x);
+    axi_write(TileTilesY, tiles_y);
     axi_write(TileCtrl, 32'h2);  // RESET_POS
     clear_frame_buffers(ClearColor);
     clear_zbuffers();
     axi_write(FrontendBbMinX, 32'h0);
     axi_write(FrontendBbMinY, 32'h0);
-    axi_write(FrontendBbMaxX, box_end(0, TILE_SIZE_X, Width));
-    axi_write(FrontendBbMaxY, box_end(0, TILE_SIZE_Y, Height));
+    axi_write(FrontendBbMaxX, box_end(0, tile_size, Width));
+    axi_write(FrontendBbMaxY, box_end(0, tile_size, Height));
     axi_write(CpSize, {16'(Height - 1), 16'(Width - 1)});  // the last pixel
   endtask
 
@@ -853,8 +855,8 @@ module tb_l2_scene;
     l2_write(L2CntCtrl, 32'h2);  // CLEAR
     l2_wait_clear(L2CntCtrl, 32'h2, "L2 CNT_CLEAR");
 `endif
+    axi_write(CpMode, aa ? 32'h3 : 32'h1);  // MODE, ANTIALIAS
     cp_program();
-    axi_write(CpMode, 32'h1);
     $display("[%0t] %s frame", $time, tag);
     measuring = 1'b1;
     axi_write(CpCtrl, 32'h1);  // START
@@ -936,6 +938,10 @@ module tb_l2_scene;
     tex_path = {tex_path, "_textures.hex"};
 
     #20;  // after axi_ram's own initial blocks
+    aa = $test$plusargs("AA");
+    tile_size = aa ? TILE_SIZE_X / 2 : TILE_SIZE_X;
+    tiles_x = (Width + tile_size - 1) / tile_size;
+    tiles_y = (Height + tile_size - 1) / tile_size;
     load_scene(scene_path);
     load_textures(tex_path);
     repeat (10) @(posedge lpd_clk);

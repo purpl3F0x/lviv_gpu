@@ -4,11 +4,12 @@
 // words), for tb/gpu_top (+SCENE=), or the frame as the CPU draws it. The CPU draws each frame
 // (sw_raster.c), and how long it all took is reported, to compare with the GPU.
 //
-// Usage: lviv_gl_test FILE OUT [FRAMES]
+// Usage: lviv_gl_test FILE OUT [FRAMES [aa]]
 //   OUT     the last frame: OUT.png as the CPU draws it, else (OUT.hex) its data, its textures
 //           next to it (OUT_textures.hex); - for none
 //   FRAMES  that many frames, 1 if not given, the model turned a degree a frame as gl_test turns
 //           it; their times: the front end's (to gpu_frame) and the CPU's drawing
+//   aa      with GL_MULTISAMPLE: four samples a pixel
 
 #include <stdint.h>
 #include <stdio.h>
@@ -54,16 +55,20 @@ static int write_hex(const gpu_frame_t *frame)
     FILE *out = fopen(out_path, "w");
     if (!out)
         return -1;
-    const uint32_t gpu_tile = 128;
+    const uint32_t gpu_tile = frame->antialias ? 64 : 128;
     const uint32_t tiles = (frame->width + gpu_tile - 1) / gpu_tile * ((frame->height + gpu_tile - 1) / gpu_tile);
     for (uint32_t t = 0; t < frame->triangle_count; t++)
     {
         uint32_t words[GPU_TRIANGLE_BYTES / 4];
         memcpy(words, &frame->triangles[t], sizeof words);
-        uint64_t mask = 0;
-        for (uint32_t tile = 0; tile < tiles; tile++)
-            mask |= (uint64_t)gpu_frame_visible(frame, tiles, tile, t) << tile;
-        fprintf(out, "%016llx", (unsigned long long)mask);
+        // One number, 64 tiles at a time from the last
+        for (uint32_t k = (tiles + 63) / 64; k-- > 0;)
+        {
+            uint64_t mask = 0;
+            for (uint32_t tile = k * 64; tile < tiles && tile < k * 64 + 64; tile++)
+                mask |= (uint64_t)gpu_frame_visible(frame, tiles, tile, t) << (tile % 64);
+            fprintf(out, "%016llx", (unsigned long long)mask);
+        }
         for (int w = 0; w < GPU_TRIANGLE_BYTES / 4; w++)
             fprintf(out, " %08x", words[w]);
         fprintf(out, "\n");
@@ -218,11 +223,12 @@ int main(int argc, char **argv)
     static gpu_t gpu;
     // gl_test's (lviv_frame.ld): 256 MiB, about 2.58 million triangles a frame
     static uint8_t frame_memory[256u << 20] __attribute__((aligned(64)));
-    if (argc == 4)
+    if (argc >= 4)
         frames = atoi(argv[3]);
-    if ((argc != 3 && argc != 4) || frames < 1)
+    const int aa = argc == 5 && strcmp(argv[4], "aa") == 0;
+    if (argc < 3 || argc > 5 || (argc == 5 && !aa) || frames < 1)
     {
-        fprintf(stderr, "usage: %s FILE OUT [FRAMES]: FILE a .gltf or .glb, OUT a .hex, a .png or -\n", argv[0]);
+        fprintf(stderr, "usage: %s FILE OUT [FRAMES [aa]]: FILE a .gltf or .glb, OUT a .hex, a .png or -\n", argv[0]);
         return 1;
     }
     const char *path = argv[1];
@@ -252,6 +258,8 @@ int main(int argc, char **argv)
     if (lviv_gl_init(&gpu, WIDTH, HEIGHT, frame_memory, sizeof frame_memory) != 0)
         return 1;
     glClearColor(0x63 / 255.0f, 0x63 / 255.0f, 0x63 / 255.0f, 1.0f); // gl_test's
+    if (aa)
+        glEnable(GL_MULTISAMPLE);
     gltf_scene_setup(scene, WIDTH, HEIGHT);
     if (run() != 0)
         return 1;

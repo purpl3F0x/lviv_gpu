@@ -13,6 +13,8 @@
 //   - CLEAR_VALUE left behind by a write-back; CLEAR, ignored while BUSY, START ignored during it
 //   - SOFT_RESET: at once when idle, deferred while BUSY
 //   - error responses: INT_RAW's error, LAST_BRESP, the tile still all written
+//   - resolve: tiles of half the size, each pixel the mean of its four lanes, in order and out of
+//     it, the RAMs left with CLEAR_VALUE; then a frame without it again
 // Plusargs: +STALL=<percent>, the chance of a DRAM handshake line low on a cycle (30); +ACLK_NS=,
 // +RAM_NS=, the clocks' periods.
 
@@ -88,8 +90,19 @@ module tb_axi_tile_dma;
   logic [13:0] ram_addr[Lanes], ram_wr_addr[Lanes];
   logic [63:0] ram_dout[Lanes], ram_wr_data[Lanes];
   logic irq, irq_done, irq_error, irq_frame_done;
+  logic resolve = 1'b0;
+
+  // With resolve a tile is half the size: half the lines, each half a burst
+  function automatic int side();
+    return resolve ? TileSize / 2 : TileSize;
+  endfunction
+
+  function automatic int burst_beats();
+    return resolve ? BurstBeats / 2 : BurstBeats;
+  endfunction
 
   AxiTileDma dut (
+      .resolve(resolve),
       .s_apb_PADDR(paddr),
       .s_apb_PSEL(psel),
       .s_apb_PENABLE(penable),
@@ -199,13 +212,31 @@ module tb_axi_tile_dma;
     return {8'(tx), 8'(ty), 8'(y), 8'(x)};
   endfunction
 
+  // What fill_tile gives RAM l's word a; with resolve, lanes that differ in every channel
+  localparam logic [31:0] LaneMask[Lanes] = '{32'h0, 32'hFF00_FF00, 32'h0F0F_0F0F, 32'hA5C3_3C5A};
+  function automatic logic [31:0] filled(input int tx, input int ty, input int a, input int l);
+    return pattern(tx, ty, a % 64 * 2 + (l & 1), a / 64 * 2 + (l >> 1)) ^ (resolve ? LaneMask[l] : 32'h0);
+  endfunction
+
+  // Pixel (x, y) of a resolved tile: the mean of its four lanes, a channel at a time
+  function automatic logic [31:0] resolved(input int tx, input int ty, input int x, input int y);
+    logic [31:0] out, lane;
+    int sum[4] = '{2, 2, 2, 2};
+    for (int l = 0; l < Lanes; l++) begin
+      lane = filled(tx, ty, y * 64 + x, l);
+      for (int c = 0; c < 4; c++) sum[c] += int'(lane[8*c+:8]);
+    end
+    for (int c = 0; c < 4; c++) out[8*c+:8] = 8'(sum[c] >> 2);
+    return out;
+  endfunction
+
   // Port 0 word a of RAM l: the thread's pixel of quad (a % 64, a / 64)
   task automatic fill_tile(input int tx, input int ty);
     for (int a = 0; a < RamWords; a++) begin
       for (int l = 0; l < Lanes; l++) begin
         fill_en[l]   <= 1'b1;
         fill_addr[l] <= 12'(a);
-        fill_data[l] <= pattern(tx, ty, a % 64 * 2 + (l & 1), a / 64 * 2 + (l >> 1));
+        fill_data[l] <= filled(tx, ty, a, l);
       end
       @(posedge ram_clk);
     end
@@ -244,24 +275,24 @@ module tb_axi_tile_dma;
       bvalid  <= 1'b0;
     end else begin
       if (awvalid && awready) begin
-        if (awlen != 8'(BurstBeats - 1) || awsize != 3'd4 || awburst != 2'b01)
+        if (awlen != 8'(burst_beats() - 1) || awsize != 3'd4 || awburst != 2'b01)
           fail($sformatf("burst at %h: len %0d, size %0d, type %0d", awaddr, awlen, awsize,
                          awburst));
         if ({awid, awregion, awlock, awcache, awqos, awprot} != {4'h0, 4'h0, 1'b0, 4'b0011, 7'h0})
           fail($sformatf("burst at %h: id %0d region %0d lock %0d cache %0d qos %0d prot %0d",
                          awaddr, awid, awregion, awlock, awcache, awqos, awprot));
-        if (int'(awaddr[11:0]) % 16 != 0 || int'(awaddr[11:0]) + BurstBeats * 16 > 4096)
+        if (int'(awaddr[11:0]) % 16 != 0 || int'(awaddr[11:0]) + burst_beats() * 16 > 4096)
           fail($sformatf("burst at %h unaligned or across 4 KiB", awaddr));
         burst_at.push_back(awaddr);
         aw_count++;
       end
       if (wvalid && wready) begin
         if (wstrb != 16'hFFFF) fail("a W beat with strobes off");
-        if (wlast != (beat == BurstBeats - 1))
+        if (wlast != (beat == burst_beats() - 1))
           fail($sformatf("WLAST %0d on beat %0d", wlast, beat));
         for (int w = 0; w < 4; w++)
           dram[(AddrW-2)'(burst_at[0] >> 2)+(AddrW-2)'(beat*4+w)] = wdata[32*w+:32];
-        if (beat == BurstBeats - 1) begin
+        if (beat == burst_beats() - 1) begin
           void'(burst_at.pop_front());
           responses.push_back(w_count == error_burst ? error_resp : Okay);
           w_count++;
@@ -376,24 +407,26 @@ module tb_axi_tile_dma;
     start();
     wait_done(raw);
     expected = Done | (last ? FrameDone : 0) |
-        (error_burst >= w0 && error_burst < w0 + BurstsPerTile && error_resp != Okay ? Error : 0);
+        (error_burst >= w0 && error_burst < w0 + side() && error_resp != Okay ? Error : 0);
     if (raw != expected)
       fail($sformatf("%s: tile (%0d, %0d): INT_RAW %08h, expected %08h", what, tx, ty, raw,
                      expected));
     if ({irq_frame_done, irq_error, irq_done} != raw[2:0] || irq != (raw != 0))
       fail($sformatf("%s: tile (%0d, %0d): irq %0d, done %0d, error %0d, frame_done %0d", what,
                      tx, ty, irq, irq_done, irq_error, irq_frame_done));
-    if (aw_count - aw0 != BurstsPerTile || w_count - w0 != BurstsPerTile || responses.size() != 0)
+    if (aw_count - aw0 != side() || w_count - w0 != side() || responses.size() != 0)
       fail($sformatf("%s: tile (%0d, %0d): %0d bursts, %0d with their data, %0d unanswered", what,
                      tx, ty, aw_count - aw0, w_count - w0, responses.size()));
     expect_read(CurPos, {8'h0, 8'(next_y), 8'h0, 8'(next_x)},
                 $sformatf("%s: CUR_POS after tile (%0d, %0d)", what, tx, ty));
-    expect_read(Line, TileSize - 1, $sformatf("%s: LINE after tile (%0d, %0d)", what, tx, ty));
+    expect_read(Line, side() - 1, $sformatf("%s: LINE after tile (%0d, %0d)", what, tx, ty));
     apb_read(Perf, perf);
-    if (perf < TileWords / 4 || longint'(perf) > cycle - cycle0)
+    if (perf < side() * side() / 4 || longint'(perf) > cycle - cycle0)
       fail($sformatf("%s: tile (%0d, %0d): PERF %0d cycles", what, tx, ty, perf));
-    perf_min = perf < perf_min ? perf : perf_min;
-    perf_max = perf > perf_max ? perf : perf_max;
+    if (!resolve) begin
+      perf_min = perf < perf_min ? perf : perf_min;
+      perf_max = perf > perf_max ? perf : perf_max;
+    end
     tiles++;
   endtask
 
@@ -402,12 +435,12 @@ module tb_axi_tile_dma;
                             input int ty, input bit cleared, input logic [31:0] clear,
                             input string what);
     int bad = 0;
-    for (int y = 0; y < TileSize; y++)
-      for (int x = 0; x < TileSize; x++) begin
+    for (int y = 0; y < side(); y++)
+      for (int x = 0; x < side(); x++) begin
         logic [AddrW-1:0] at;
         logic [31:0] expected;
-        at = base + AddrW'(ty * TileSize + y) * AddrW'(stride) + AddrW'((tx * TileSize + x) * 4);
-        expected = cleared ? clear : pattern(tx, ty, x, y);
+        at = base + AddrW'(ty * side() + y) * AddrW'(stride) + AddrW'((tx * side() + x) * 4);
+        expected = cleared ? clear : resolve ? resolved(tx, ty, x, y) : pattern(tx, ty, x, y);
         if (!dram.exists(at[AddrW-1:2]) || dram[at[AddrW-1:2]] !== expected) begin
           if (bad < 4)
             fail($sformatf("%s: tile (%0d, %0d)'s pixel (%0d, %0d) at %h: %s, not %08h", what,
@@ -421,9 +454,9 @@ module tb_axi_tile_dma;
 
   // Nothing but the tiles written
   task automatic check_written(input int count, input string what);
-    if (dram.num() != count * TileWords)
+    if (dram.num() != count * side() * side())
       fail($sformatf("%s: %0d words written, %0d tiles' %0d expected", what, dram.num(), count,
-                     count * TileWords));
+                     count * side() * side()));
   endtask
 
   // ---------------------------------------------------------------------------------------------
@@ -501,6 +534,46 @@ module tb_axi_tile_dma;
       for (int tx = 0; tx < 3; tx++) check_tile(base, stride, tx, ty, 1'b0, '0, "frame");
     check_written(6, "frame");
     $display("[%0t] a frame by auto-advance: %0d errors", $time, errors);
+  endtask
+
+  // Resolve: 3 x 2 half-size tiles in order, then three of 255 x 255 out of it at a wide stride,
+  // every pixel the mean of its four lanes and the RAMs left with CLEAR_VALUE
+  task automatic test_resolve();
+    const logic [AddrW-1:0] base = 'h2002_0000, far = 'h0102_0000;
+    const logic [31:0] stride = 2 * 512, wide = 255 * 512;
+    int order[3][2] = '{'{254, 3}, '{1, 0}, '{254, 254}};
+    int bad;
+    resolve = 1'b1;
+    repeat (8) @(posedge aclk);
+    apb_write(ClearValue, 32'h1234_5678);
+    set_frame(base, stride, 3, 2);
+    for (int ty = 0; ty < 2; ty++)
+      for (int tx = 0; tx < 3; tx++)
+        tile(tx, ty, tx == 2 && ty == 1, tx == 2 ? 0 : tx + 1, tx == 2 ? (ty + 1) % 2 : ty,
+             "resolve");
+    for (int ty = 0; ty < 2; ty++)
+      for (int tx = 0; tx < 3; tx++) check_tile(base, stride, tx, ty, 1'b0, '0, "resolve");
+    check_written(6, "resolve");
+    count_rams_not(32'h1234_5678, bad);
+    if (bad != 0) fail($sformatf("resolve: %0d RAM words not CLEAR_VALUE after a write-back", bad));
+    set_frame(far, wide, 255, 255);
+    foreach (order[i]) begin
+      int tx, ty;
+      bit last;
+      tx = order[i][0];
+      ty = order[i][1];
+      last = tx == 254 && ty == 254;
+      apb_write(CurPos, {8'h0, 8'(ty), 8'h0, 8'(tx)});
+      tile(tx, ty, last, tx == 254 ? 0 : tx + 1, tx == 254 ? (last ? 0 : ty + 1) : ty,
+           "resolve, out of order");
+    end
+    foreach (order[i])
+      check_tile(far, wide, order[i][0], order[i][1], 1'b0, '0, "resolve, out of order");
+    check_written(3, "resolve, out of order");
+    resolve = 1'b0;
+    repeat (8) @(posedge aclk);
+    apb_write(ClearValue, 32'h0);
+    $display("[%0t] resolve: %0d errors", $time, errors);
   endtask
 
   // 4 of 4 x 3 tiles out of order, CUR_POS written each time, the frame's last among them; STRIDE
@@ -691,6 +764,8 @@ module tb_axi_tile_dma;
     test_clear();
     test_soft_reset();
     test_errors();
+    test_resolve();
+    test_frame();
     $display("%0d tiles (%0d bursts), PERF %0d..%0d cycles a tile (4096 beats)", tiles, aw_count,
              perf_min, perf_max);
     if (errors != 0) $fatal(1, "FAIL: %0d errors", errors);

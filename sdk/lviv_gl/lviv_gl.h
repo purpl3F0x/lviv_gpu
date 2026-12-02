@@ -15,8 +15,11 @@
 //   - mip levels the driver's own (glGenerateMipmap, from OpenGL 3.0): up to three, each a Lanczos
 //     filter of the one above it, one for a whole triangle, in the table entries the textures
 //     leave and a third of their memory more
-//   - no depth mask, stencil, scissor, alpha test or fog; one frame size, at most 64 tiles of 128
-//     x 128 pixels (1280 x 720: 60)
+//   - GL_MULTISAMPLE (off until enabled, read when a frame starts): four samples a pixel on a
+//     grid turned by atan(1/2), averaged as the tile is written; about three times the frame
+//     time, and tiles of 64 x 64 pixels
+//   - no depth mask, stencil, scissor, alpha test or fog; one frame size, at most 256 tiles of
+//     128 x 128 pixels (1280 x 720: 60, or 240 of 64 x 64 with GL_MULTISAMPLE)
 // A frame is everything drawn since the last glClear (which clears color and depth together, as
 // the GPU clears every tile) and is rendered by lviv_gl_frame, the platform's swap: the
 // application keeps the display (double buffering, the DisplayPort output). Its triangles go to
@@ -84,6 +87,7 @@ typedef void GLvoid;
 #define GL_DEPTH_TEST 0x0B71
 #define GL_NORMALIZE 0x0BA1
 #define GL_BLEND 0x0BE2
+#define GL_MULTISAMPLE 0x809D
 #define GL_TEXTURE_2D 0x0DE1
 #define GL_LIGHT0 0x4000
 #define GL_LIGHT1 0x4001
@@ -176,14 +180,15 @@ typedef void GLvoid;
 #define GL_RGBA 0x1908
 #define GL_BGRA 0x80E1
 
-// The frame memory a triangle takes: its record (gpu_triangle_t) and at most this of the visibility
-// bitmap (64 tiles)
+// The frame memory a triangle takes: its record (gpu_triangle_t) and this of the visibility bitmap
+// (a bit a tile, up to 64 tiles; 8 more for every 64 tiles more, so 32 with GL_MULTISAMPLE at 1280
+// x 720)
 #define LVIV_GL_TRIANGLE_BYTES (GPU_TRIANGLE_BYTES + 8)
 
 // The platform: a context for gpu, frames of width x height pixels, their triangles in frame_memory:
 // frame_bytes 64-byte aligned, in memory the GPU's masters reach (PS DDR below 4 GiB, for one),
 // frame_bytes / LVIV_GL_TRIANGLE_BYTES triangles a frame. Returns 0, or -1 if the frame has more
-// than 64 tiles or frame_memory is not 64-byte aligned or holds no triangle.
+// than 256 tiles or frame_memory is not 64-byte aligned or holds no triangle.
 int lviv_gl_init(gpu_t *gpu, int width, int height, void *frame_memory, size_t frame_bytes);
 // Renders everything drawn since the last glClear into target (stride bytes per row, rows to the
 // end of the last row of tiles, in memory the CPU does not cache: gpu_frame_t), and starts the next

@@ -17,6 +17,7 @@ module tb_thread_orchestrator #(
   logic valid_out[4];
   thread_data_in_t out_data[4];
   logic empty;
+  logic antialias = 0;
 
   thread_orchestrator dut (.*);
   always #5 clk = ~clk;

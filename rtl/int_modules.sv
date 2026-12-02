@@ -203,6 +203,7 @@ module tri_bb_aligned_boundries #(
 ) (
     input logic clk,
     input logic clken,
+    input logic aa,  // whole pixels, not 2 x 2 groups
     input logic signed [WIDTH-1:0] a,
     input logic signed [WIDTH-1:0] b,
     input logic signed [WIDTH-1:0] c,
@@ -231,8 +232,9 @@ module tri_bb_aligned_boundries #(
     end
   end
 
-  assign min_val = {min2[WIDTH-1:FRACTIONAL+1], 1'b0};  // unset LSB, floor + snap to even
-  assign max_val = {max2[WIDTH-1:FRACTIONAL+1], 1'b1};  // set LSB, ceil + snap to odd
+  // floor; unless aa, min snapped to even and max to odd
+  assign min_val = {min2[WIDTH-1:FRACTIONAL+1], aa & min2[FRACTIONAL]};
+  assign max_val = {max2[WIDTH-1:FRACTIONAL+1], ~aa | max2[FRACTIONAL]};
 
 endmodule
 

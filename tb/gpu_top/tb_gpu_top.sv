@@ -915,13 +915,13 @@ module tb_gpu_top;
     repeat (20) @(posedge lpd_clk);
     expect_cp(32'h7, 32'h0, "after START in MODE 0");
 
-    // More than 64 tiles: ERROR, CAUSE 4, at once. 5 x 13 tiles (the size's table), and a row of
-    // more than 64
+    // More than 256 tiles: ERROR, CAUSE 4, at once. 17 x 16 tiles (the size's table), and a row of
+    // more than 256
     axi_write(CpMode, 32'h1);
-    axi_write(CpSize, {16'(13 * TILE_SIZE_Y - 1), 16'(5 * TILE_SIZE_X - 1)});
+    axi_write(CpSize, {16'(16 * TILE_SIZE_Y - 1), 16'(17 * TILE_SIZE_X - 1)});
     axi_write(CpCtrl, 32'h1);
     cp_wait_stopped(status);
-    expect_cp(32'h77, 32'h44, "after START with 5 x 13 tiles");
+    expect_cp(32'h77, 32'h44, "after START with 17 x 16 tiles");
     axi_write(CpSize, {16'(TILE_SIZE_Y - 1), 16'hFFFF});
     axi_write(CpCtrl, 32'h1);
     cp_wait_stopped(status);
@@ -940,7 +940,7 @@ module tb_gpu_top;
     expect_read(CpMode, 32'h1, 32'h1, "command processor MODE written while busy");
     axi_write(CpCtrl, 32'h2);  // SOFT_RESET
     repeat (10) @(posedge lpd_clk);
-    expect_cp(32'h3F07, 32'h0, "after SOFT_RESET");
+    expect_cp(32'hFF07, 32'h0, "after SOFT_RESET");
     // The units finish what they had
     wait_bits(VisStatus, 32'h1, 32'h0, "visibility DMA BUSY after SOFT_RESET");
     wait_bits(TileStatus, 32'h1, 32'h0, "tile DMA BUSY after SOFT_RESET");
@@ -981,7 +981,7 @@ module tb_gpu_top;
                       cp_received, cp_expected));
     expect_read(TileIrqRaw, 32'h4, 32'h4, "tile DMA frame_done after the frame");
     expect_read(VisIrqRaw, 32'h4, 32'h4, "visibility DMA frame_done after the frame");
-    expect_read(VisTileIndex, 32'h3F, 32'h0, "visibility DMA TILE_INDEX after the frame (wrapped)");
+    expect_read(VisTileIndex, 32'hFF, 32'h0, "visibility DMA TILE_INDEX after the frame (wrapped)");
 
     wrong = 0;
     for (int y = 0; y < Height; y++)

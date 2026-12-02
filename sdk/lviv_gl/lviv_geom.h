@@ -20,8 +20,8 @@ extern "C"
 {
 #endif
 
-#define LVIV_TILE_SIZE 128
-#define LVIV_MAX_TILES 64 // bits in a tile mask
+#define LVIV_TILE_SIZE 128 // pixels a side; half with four samples a pixel
+#define LVIV_MAX_TILES 256
 #define LVIV_MAX_LIGHTS 8 // GL_LIGHT0 to GL_LIGHT7 (GL's GL_MAX_LIGHTS)
 #define LVIV_MIP_LEVELS 3 // a texture's smaller levels, each half the one before
 
@@ -131,16 +131,17 @@ typedef struct
     uint32_t capacity, count;
     uint32_t dropped; // triangles in a tile that did not fit
     int width, height, tiles_x, tiles_y;
+    int antialias, tile_size;  // four samples a pixel; the tile's side in pixels
     float lrz[LVIV_MAX_TILES]; // per tile, the farthest depth of what covers it wholly
     // From the state's matrices (lviv_geom_matrices): projection * modelview, and the inverse
     // transpose of the modelview's upper 3 x 3 (for normals) in the upper 3 x 3
     lviv_mat4_t mvp, normal_matrix;
 } lviv_geom_t;
 
-// A frame of width x height pixels (at most LVIV_MAX_TILES tiles) into these buffers. Returns 0, or
-// -1 if the frame has more tiles.
+// A frame of width x height pixels (at most LVIV_MAX_TILES tiles) into these buffers; antialias:
+// with four samples a pixel. Returns 0, or -1 if the frame has more tiles.
 int lviv_geom_begin(lviv_geom_t *g, gpu_triangle_t *triangles, uint64_t *visibility, uint32_t capacity, int width,
-                    int height);
+                    int height, int antialias);
 
 // After the state's modelview or projection changed.
 void lviv_geom_matrices(lviv_geom_t *g, const lviv_state_t *s);

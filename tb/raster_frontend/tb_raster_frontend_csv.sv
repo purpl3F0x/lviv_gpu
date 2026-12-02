@@ -52,6 +52,7 @@ module tb_raster_frontend_csv;
   real exp_v0_u, exp_v0_v, exp_v1_u, exp_v1_v, exp_v2_u, exp_v2_v;
 
   raster_frontend dut (
+      .antialias(1'b0),
       .clk(clk),
       .rst_n(rst_n),
       .apb_clk(clk),

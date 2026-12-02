@@ -22,6 +22,7 @@ module tb_raster_frontend_smoke;
   orchestrator_data_in_t out_data;
 
   raster_frontend dut (
+      .antialias(1'b0),
       .clk(clk),
       .rst_n(rst_n),
       .apb_clk(clk),

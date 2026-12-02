@@ -8,9 +8,10 @@
 //   s     the model turning, or still again
 //   f     the front end every frame, or once and its triangles again
 //   p     mip levels used, or not
+//   a     four samples a pixel (anti-aliasing), or one
 //   r     drawing again, after a frame that failed
 //   m     the setup menu (menu.cpp), alone on the screen while it is up, nothing drawn: the test
-//         pattern, the settings (who draws, mip levels, the front end; the DP output: 1280 x 720,
+//         pattern, the settings (who draws, mip levels, anti-aliasing, the front end; the DP output: 1280 x 720,
 //         or 1920 x 1080 with the 1280 x 720 picture in its center), or one of the SD card's
 //         models (.gltf, .glb). Its keys: the arrows (or w, a, s and d), Enter, Esc
 //   ?     the keys
@@ -109,7 +110,7 @@ static gpu_mode_t mode = GPU_MODE_CP;
 
 // The setup menu: up or not, its page and the item selected on it, a line about that one. The main
 // page: the test pattern, the settings, then the SD card's glTF files as when the menu came up; the
-// settings: who draws, mip levels, the front end, the output, back.
+// settings: who draws, mip levels, anti-aliasing, the front end, the output, back.
 #define MENU_MODELS 64
 enum menu_page_t
 {
@@ -126,6 +127,7 @@ enum
 {
     ITEM_MODE,
     ITEM_MIPS,
+    ITEM_AA,
     ITEM_FRONT_END,
     ITEM_OUTPUT,
     ITEM_BACK,
@@ -150,6 +152,7 @@ static bool turning;
 // f: the front end once, then its triangles again every frame (kept: lviv_gl holds them)
 static bool keep_triangles, triangles_kept;
 static bool mipmaps = true; // p: the textures' mip levels used
+static bool antialias;      // a: four samples a pixel
 
 // Since the last report, from period_start: the frames drawn, the sum of their times (us) and of
 // their squares, of the front end's times (us), of the command processor's cycle counts and of the
@@ -274,7 +277,7 @@ static void draw_frame(void)
 static void print_keys(void)
 {
     xil_printf("keys: 1 CPU, 2 command processor; s turn the model or stop it; f front end every frame or "
-               "once; p mip levels or none; r draw again; m menu; ? keys\r\n");
+               "once; p mip levels or none; a anti-aliasing or none; r draw again; m menu; ? keys\r\n");
 }
 
 // The textures' mip levels used or not, from the next front end on
@@ -282,6 +285,17 @@ static void set_mipmaps(bool on)
 {
     mipmaps = on;
     lviv_gl_mipmaps(on);
+    triangles_kept = false;
+}
+
+// Four samples a pixel or one, from the next frame on
+static void set_antialias(bool on)
+{
+    antialias = on;
+    if (on)
+        glEnable(GL_MULTISAMPLE);
+    else
+        glDisable(GL_MULTISAMPLE);
     triangles_kept = false;
 }
 
@@ -380,6 +394,10 @@ static void menu_describe(void)
         case ITEM_MIPS:
             about = mipmaps ? "Textures drawn from their mip levels" : "Textures drawn at their full size only";
             break;
+        case ITEM_AA:
+            about = antialias ? "Four samples a pixel, on a turned grid: tiles of 64 x 64 pixels"
+                              : "One sample a pixel: tiles of 128 x 128 pixels";
+            break;
         case ITEM_FRONT_END:
             about = keep_triangles ? "The front end once, then its triangles again every frame"
                                    : "The front end makes the triangles every frame";
@@ -394,7 +412,7 @@ static void menu_describe(void)
     else if (menu_selected == ITEM_PATTERN)
         about = "Color bars and ramps: a check of the display";
     else if (menu_selected == ITEM_SETTINGS)
-        about = "Who draws, mip levels, the front end, the DisplayPort output";
+        about = "Who draws, mip levels, anti-aliasing, the front end, the DisplayPort output";
     if (about)
     {
         std::snprintf(menu_about, sizeof menu_about, "%s", about);
@@ -416,6 +434,7 @@ static void menu_render(const ui_canvas_t *c)
         std::snprintf(labels[ITEM_MODE], sizeof labels[0], "Drawn By: [%s]",
                       mode == GPU_MODE_CP ? "Command Processor" : "CPU");
         std::snprintf(labels[ITEM_MIPS], sizeof labels[0], "Mip Levels: [%s]", mipmaps ? "On" : "Off");
+        std::snprintf(labels[ITEM_AA], sizeof labels[0], "Anti-Aliasing: [%s]", antialias ? "4 Samples" : "Off");
         std::snprintf(labels[ITEM_FRONT_END], sizeof labels[0], "Front End: [%s]",
                       keep_triangles ? "Once" : "Every Frame");
         std::snprintf(labels[ITEM_OUTPUT], sizeof labels[0], "Display Output: [%s]", output_name());
@@ -499,6 +518,9 @@ static void change_setting(int item)
         break;
     case ITEM_MIPS:
         set_mipmaps(!mipmaps);
+        break;
+    case ITEM_AA:
+        set_antialias(!antialias);
         break;
     case ITEM_FRONT_END:
         keep_triangles = !keep_triangles;
@@ -740,6 +762,10 @@ int main(void)
         case 'p':
             set_mipmaps(!mipmaps);
             xil_printf("mip levels: %s\r\n", mipmaps ? "used" : "not used");
+            break;
+        case 'a':
+            set_antialias(!antialias);
+            xil_printf("anti-aliasing: %s\r\n", antialias ? "four samples a pixel" : "off");
             break;
         case 'r':
             start_drawing();

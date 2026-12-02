@@ -42,7 +42,7 @@ import spinal.lib.fsm._
 case class CommandProcessorConfig(
     tileShift: Int = 7, // tiles of 128 x 128 pixels
     threads: Int = 4,
-    maxTiles: Int = 64, // the visibility DMA's TILE_COUNT
+    maxTiles: Int = 256, // the visibility DMA's TILE_COUNT
     // After the visibility DMA's done: this many cycles, then every unit empty this many cycles in a
     // row.
     settleCycles: Int = 8,
@@ -118,6 +118,9 @@ class CommandProcessor(
     val orchestrator_empty = in Bool ()
     val thread_empty = in Bits (config.threads bits)
     val zbuf_ready = in Bits (config.threads bits) // low while the z-buffer clears
+
+    // ANTIALIAS, to the frontend, the orchestrator and the tile DMA (this clock; set between frames)
+    val antialias = out Bool ()
   }
 
   noIoPrefix()
@@ -188,6 +191,16 @@ class CommandProcessor(
       "0: the CPU drives the tiles, START is ignored; 1: the command processor renders a frame on " +
         "START. Not changed while BUSY"
   )
+
+  val ANTIALIAS = REG_MODE.field(
+    Bool(),
+    RW,
+    resetValue = 0,
+    doc =
+      "Four samples a pixel, on a grid turned by atan(1/2), averaged at the write-back: a tile is " +
+        "half the pixels across and down. For the CPU's tiles too (MODE 0). Not changed while BUSY"
+  )
+  io.antialias := ANTIALIAS
 
   val REG_SIZE = busif.newRegAt(address = 0x0c, doc = "Frame size, as its last pixel")
   val LAST_X =
@@ -340,9 +353,11 @@ class CommandProcessor(
 
     // The frame's last tile across and down: its last pixel's. More than maxTiles tiles: a last
     // tile row past the largest its last tile column allows (a table, no multiply)
+    // A tile is 1 << tileShift pixels a side, half with ANTIALIAS
     val tileSize = 1 << config.tileShift
-    val lastTileXNext = LAST_X >> config.tileShift
-    val lastTileYNext = LAST_Y >> config.tileShift
+    def tileOf(pixel: UInt): UInt = ANTIALIAS ? (pixel |>> (config.tileShift - 1)) | (pixel |>> config.tileShift)
+    val lastTileXNext = tileOf(LAST_X)
+    val lastTileYNext = tileOf(LAST_Y)
     val maxLastTileY = Vec((0 until config.maxTiles).map { x =>
       U(config.maxTiles / (x + 1) - 1, config.tileIndexWidth bits)
     })
@@ -386,9 +401,10 @@ class CommandProcessor(
 
     // The tile's box: from its first pixel to its last, or the frame's when the tile runs past it
     def boxStart(index: UInt): UInt =
-      (index @@ U(0, config.tileShift bits)).resize(16 bits)
+      ANTIALIAS ? (index @@ U(0, config.tileShift - 1 bits)).resize(16 bits) |
+        (index @@ U(0, config.tileShift bits)).resize(16 bits)
     def boxEnd(index: UInt, last: UInt): UInt = {
-      val tileEnd =
+      val tileEnd = ANTIALIAS ? (index @@ U(tileSize / 2 - 1, config.tileShift - 1 bits)).resize(16 bits) |
         (index @@ U(tileSize - 1, config.tileShift bits)).resize(16 bits)
       Mux(tileEnd < last, tileEnd, last)
     }
@@ -548,6 +564,7 @@ class CommandProcessor(
   FRAME_CYCLES := frame.cycles
   when(frame.busy) {
     MODE := MODE // not changed while BUSY: this assignment comes after the bus's
+    ANTIALIAS := ANTIALIAS
   }
 }
 

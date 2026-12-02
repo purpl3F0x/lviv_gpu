@@ -83,14 +83,19 @@ void gpu_vis_dma_counters_clear(const gpu_t *gpu)
     vis_dma_write_reg(gpu, AXI_VISIBILITY_DMA_REG_CTRL, ctrl | BIT(AXI_VISIBILITY_DMA_REG_CTRL_CNT_CLEAR_SHIFT));
 }
 
+uint32_t gpu_tile_size(const gpu_frame_t *frame)
+{
+    return frame->antialias ? GPU_TILE_SIZE / 2 : GPU_TILE_SIZE;
+}
+
 uint32_t gpu_tiles_x(const gpu_frame_t *frame)
 {
-    return (frame->width + GPU_TILE_SIZE - 1) / GPU_TILE_SIZE;
+    return (frame->width + gpu_tile_size(frame) - 1) / gpu_tile_size(frame);
 }
 
 uint32_t gpu_tiles_y(const gpu_frame_t *frame)
 {
-    return (frame->height + GPU_TILE_SIZE - 1) / GPU_TILE_SIZE;
+    return (frame->height + gpu_tile_size(frame) - 1) / gpu_tile_size(frame);
 }
 
 static void handle_irq(gpu_t *gpu, gpu_irq_t irq)
@@ -268,18 +273,19 @@ gpu_status_t gpu_clear_zbuffers(const gpu_t *gpu)
 }
 
 // The last pixel of tile t's box: the tile's own, or the frame's when the tile runs past it.
-static uint32_t box_end(uint32_t t, uint32_t size)
+static uint32_t box_end(uint32_t t, uint32_t size, uint32_t tile)
 {
-    const uint32_t end = (t + 1) * GPU_TILE_SIZE - 1;
+    const uint32_t end = (t + 1) * tile - 1;
     return end < size - 1 ? end : size - 1;
 }
 
 void gpu_set_tile(const gpu_t *gpu, const gpu_frame_t *frame, uint32_t tile_x, uint32_t tile_y)
 {
-    frontend_write_reg(gpu, APB_FRONT_END_FRONTEND_REG_BB_MIN_X, tile_x * GPU_TILE_SIZE);
-    frontend_write_reg(gpu, APB_FRONT_END_FRONTEND_REG_BB_MIN_Y, tile_y * GPU_TILE_SIZE);
-    frontend_write_reg(gpu, APB_FRONT_END_FRONTEND_REG_BB_MAX_X, box_end(tile_x, frame->width));
-    frontend_write_reg(gpu, APB_FRONT_END_FRONTEND_REG_BB_MAX_Y, box_end(tile_y, frame->height));
+    const uint32_t tile = gpu_tile_size(frame);
+    frontend_write_reg(gpu, APB_FRONT_END_FRONTEND_REG_BB_MIN_X, tile_x * tile);
+    frontend_write_reg(gpu, APB_FRONT_END_FRONTEND_REG_BB_MIN_Y, tile_y * tile);
+    frontend_write_reg(gpu, APB_FRONT_END_FRONTEND_REG_BB_MAX_X, box_end(tile_x, frame->width, tile));
+    frontend_write_reg(gpu, APB_FRONT_END_FRONTEND_REG_BB_MAX_Y, box_end(tile_y, frame->height, tile));
 }
 
 _Static_assert(GPU_FRAME_ALIGN == 1u << AXI_TILE_DMA_REG_BASE_LOW_BASE_ADDR_LOW_SHIFT,
@@ -511,6 +517,10 @@ gpu_status_t gpu_frame(gpu_t *gpu, const gpu_frame_t *frame, uint32_t *failed_ti
         Xil_DCacheFlushRange((UINTPTR)frame->visibility, gpu_visibility_bytes(frame->triangle_count, tiles_x * tiles_y));
     }
 
+    // ANTIALIAS, the command processor's for either mode: the frontend, the orchestrator and the
+    // tile DMA take it from there
+    const uint32_t by_cp = gpu->mode == GPU_MODE_CP, antialias = frame->antialias != 0;
+    cp_write_reg(gpu, CP_REG_MODE, by_cp << CP_REG_MODE_MODE_SHIFT | antialias << CP_REG_MODE_ANTIALIAS_SHIFT);
     gpu_status_t status =
         gpu->mode == GPU_MODE_CP ? cp_frame(gpu, frame, failed_tile) : cpu_frame(gpu, frame, failed_tile);
     gpu->ready = status == GPU_OK;

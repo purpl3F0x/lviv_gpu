@@ -35,6 +35,7 @@ module raster_frontend_fixed_core (
   input float_t in_v1_v,
   input float_t in_v2_u,
   input float_t in_v2_v,
+  input logic in_aa,
   output float_t out_invArea,
   output fx_28_20_t out_w0,
   output fx_28_20_t out_w1,
@@ -253,8 +254,8 @@ module raster_frontend_fixed_core (
   `INT_SUB(clk, clken, n_reg_26, n_reg_29, n_area)
   fx28_20_to_fp32 #(.LATENCY(7)) u_fx28_20_to_fp32_31 (.aclk(clk), .aclken(clken), .s_axis_a_tvalid(1'b1), .s_axis_a_tdata(n_area), .m_axis_result_tvalid(), .m_axis_result_tdata(n_fx28_20_to_fp32_31));
   fp_recip #(.LATENCY(29)) u_invArea (.aclk(clk), .aclken(clken), .valid_in(1'b1), .a(n_fx28_20_to_fp32_31), .result(n_invArea));
-  tri_bb_aligned_boundries #(.WIDTH(24), .FRACTIONAL(10)) u_tri_bb_aligned_boundries_0_operation (.clk(clk), .clken(clken), .a(n_v0_x_fx), .b(n_v1_x_fx), .c(n_v2_x_fx), .min_val(n_tri_bb_aligned_boundries_0_operation_min), .max_val(n_tri_bb_aligned_boundries_0_operation_max));
-  tri_bb_aligned_boundries #(.WIDTH(24), .FRACTIONAL(10)) u_tri_bb_aligned_boundries_1_operation (.clk(clk), .clken(clken), .a(n_v0_y_fx), .b(n_v1_y_fx), .c(n_v2_y_fx), .min_val(n_tri_bb_aligned_boundries_1_operation_min), .max_val(n_tri_bb_aligned_boundries_1_operation_max));
+  tri_bb_aligned_boundries #(.WIDTH(24), .FRACTIONAL(10)) u_tri_bb_aligned_boundries_0_operation (.clk(clk), .clken(clken), .aa(in_aa), .a(n_v0_x_fx), .b(n_v1_x_fx), .c(n_v2_x_fx), .min_val(n_tri_bb_aligned_boundries_0_operation_min), .max_val(n_tri_bb_aligned_boundries_0_operation_max));
+  tri_bb_aligned_boundries #(.WIDTH(24), .FRACTIONAL(10)) u_tri_bb_aligned_boundries_1_operation (.clk(clk), .clken(clken), .aa(in_aa), .a(n_v0_y_fx), .b(n_v1_y_fx), .c(n_v2_y_fx), .min_val(n_tri_bb_aligned_boundries_1_operation_min), .max_val(n_tri_bb_aligned_boundries_1_operation_max));
   assign n_bin_min_x_u14 = uint14_t'(in_bin_min_x);
   assign n_bin_min_y_u14 = uint14_t'(in_bin_min_y);
   assign n_bin_max_x_u14 = uint14_t'(in_bin_max_x);
@@ -263,8 +264,8 @@ module raster_frontend_fixed_core (
   int_max #(.WIDTH(14)) u_bb_min_y_u14 (.clk(clk), .clken(clken), .a(n_tri_bb_aligned_boundries_1_operation_min), .b(n_bin_min_y_u14), .res(n_bb_min_y_u14));
   int_min #(.WIDTH(14)) u_bb_max_x_u14 (.clk(clk), .clken(clken), .a(n_tri_bb_aligned_boundries_0_operation_max), .b(n_bin_max_x_u14), .res(n_bb_max_x_u14));
   int_min #(.WIDTH(14)) u_bb_max_y_u14 (.clk(clk), .clken(clken), .a(n_tri_bb_aligned_boundries_1_operation_max), .b(n_bin_max_y_u14), .res(n_bb_max_y_u14));
-  assign n_p_min_x = {n_bb_min_x_u14, 1'b1, 9'b0};
-  assign n_p_min_y = {n_bb_min_y_u14, 1'b1, 9'b0};
+  assign n_p_min_x = {n_bb_min_x_u14, in_aa ? 10'd128 : 10'd512};
+  assign n_p_min_y = {n_bb_min_y_u14, in_aa ? 10'd384 : 10'd512};
   delay_pipe #(.WIDTH(24), .STAGES(3)) u_delay_2 (.clk(clk), .rst_n(1'b1), .clken(clken), .data_in(n_dy_0), .data_out(delay_2));
   `REG(clk, clken, delay_2, n_reg_45)
   `REG(clk, clken, n_p_min_y, n_reg_46)
@@ -336,8 +337,8 @@ module raster_frontend_fixed_core (
   assign n_bb_max_x_int = n_reg_100[11:0];
   `REG(clk, clken, n_bb_max_y_u14, n_reg_102)
   assign n_bb_max_y_int = n_reg_102[11:0];
-  `INT_SUB(clk, clken, n_bb_max_x_int[TILE_ADDR_X:1], n_bb_min_x_int[TILE_ADDR_X:1], n_bb_width)
-  `INT_SUB(clk, clken, n_bb_max_y_int[TILE_ADDR_Y:1], n_bb_min_y_int[TILE_ADDR_Y:1], n_bb_height)
+  `INT_SUB(clk, clken, (in_aa ? n_bb_max_x_int[TILE_ADDR_X-1:0] : n_bb_max_x_int[TILE_ADDR_X:1]), (in_aa ? n_bb_min_x_int[TILE_ADDR_X-1:0] : n_bb_min_x_int[TILE_ADDR_X:1]), n_bb_width)
+  `INT_SUB(clk, clken, (in_aa ? n_bb_max_y_int[TILE_ADDR_Y-1:0] : n_bb_max_y_int[TILE_ADDR_Y:1]), (in_aa ? n_bb_min_y_int[TILE_ADDR_Y-1:0] : n_bb_min_y_int[TILE_ADDR_Y:1]), n_bb_height)
   fp_to_fx5_13 #(.LATENCY(6)) u_v0_u_fixed (.aclk(clk), .aclken(clken), .s_axis_a_tvalid(1'b1), .s_axis_a_tdata(in_v0_u), .m_axis_result_tvalid(), .m_axis_result_tdata(n_v0_u_fixed));
   fp_to_fx5_13 #(.LATENCY(6)) u_v0_v_fixed (.aclk(clk), .aclken(clken), .s_axis_a_tvalid(1'b1), .s_axis_a_tdata(in_v0_v), .m_axis_result_tvalid(), .m_axis_result_tdata(n_v0_v_fixed));
   fp_to_fx5_13 #(.LATENCY(6)) u_v1_u_fixed (.aclk(clk), .aclken(clken), .s_axis_a_tvalid(1'b1), .s_axis_a_tdata(in_v1_u), .m_axis_result_tvalid(), .m_axis_result_tdata(n_v1_u_fixed));
@@ -350,7 +351,7 @@ module raster_frontend_fixed_core (
   assign delay_out_s40_in = {n_bb_width, n_bb_height};
   delay_pipe_fifo #(.WIDTH($bits(tile_addr_x_t) + $bits(tile_addr_y_t)), .STAGES(40), .IN_REG(0)) u_delay_out_s40 (.clk(clk), .rst_n(1'b1), .clken(clken), .data_in(delay_out_s40_in), .data_out(delay_out_s40_out));
   assign {delay_23, delay_24} = delay_out_s40_out;
-  assign delay_out_s41_in = {n_bb_min_x_int[TILE_ADDR_X:1], n_bb_min_y_int[TILE_ADDR_Y:1]};
+  assign delay_out_s41_in = {(in_aa ? n_bb_min_x_int[TILE_ADDR_X-1:0] : n_bb_min_x_int[TILE_ADDR_X:1]), (in_aa ? n_bb_min_y_int[TILE_ADDR_Y-1:0] : n_bb_min_y_int[TILE_ADDR_Y:1])};
   delay_pipe_fifo #(.WIDTH($bits(tile_addr_x_t) + $bits(tile_addr_y_t)), .STAGES(41), .IN_REG(0)) u_delay_out_s41 (.clk(clk), .rst_n(1'b1), .clken(clken), .data_in(delay_out_s41_in), .data_out(delay_out_s41_out));
   assign {delay_25, delay_26} = delay_out_s41_out;
   assign delay_out_s43_in = {n_dx_0, n_dx_1, n_dx_2, n_dy_0, n_dy_1, n_dy_2};

@@ -81,6 +81,7 @@ case class AxiTileDmaConfig(
   val burstBeats: Int = beatsPerRow min maxBurstLength
   require(beatsPerRow % burstBeats == 0, "beatsPerRow must be a multiple of maxBurstLength when longer")
   val burstsPerRow: Int = beatsPerRow / burstBeats
+  require(burstBeats % 2 == 0, "a burst must halve: with resolve a tile row is half as long")
   val burstBytes: Int = burstBeats * bytesPerBeat
 
   // GPU 2x2 quad thread RAMs:
@@ -144,6 +145,10 @@ class AxiTileDma(
     val irq_done = out Bool ()
     val irq_error = out Bool ()
     val irq_frame_done = out Bool ()
+
+    // 5. Resolve (any clock, taken at START): the four thread RAMs hold four samples of each pixel.
+    //    A tile is then half the width and height, each pixel the mean of its four words.
+    val resolve = in Bool ()
   }
 
   // Clear top-level "io_" prefix for clean Verilog / EDA naming
@@ -419,15 +424,21 @@ class AxiTileDma(
   //
   // No reset on these registers, so synthesis maps them into the DSP's.
   val strideUnitWidth: Int = 32 - config.strideAlignShift
-  val rowShift: Int = config.strideAlignShift + config.tileHeightShift // 16: C and P start at this bit
+  // With resolve a tile is half as wide and high: X * 256 + Y * STRIDE * 64. C and P start a bit
+  // lower for it, at half a tile's rows, and B is 2 * Y for a whole tile's.
+  val rowShift: Int = config.strideAlignShift + config.tileHeightShift - 1 // 15: C and P start at this bit
   val dspA = if (config.useAutoAdvance) Reg(UInt(strideUnitWidth bits)) else null
-  val dspB = if (config.useAutoAdvance) Reg(UInt(config.tileIndexWidth bits)) else null
+  val dspB = if (config.useAutoAdvance) Reg(UInt(config.tileIndexWidth + 1 bits)) else null
   val dspC = if (config.useAutoAdvance) Reg(UInt(config.addressWidth - rowShift bits)) else null
-  val dspM = if (config.useAutoAdvance) Reg(UInt(strideUnitWidth + config.tileIndexWidth bits)) else null
+  val dspM = if (config.useAutoAdvance) Reg(UInt(strideUnitWidth + config.tileIndexWidth + 1 bits)) else null
   val dspP = if (config.useAutoAdvance) Reg(UInt(config.addressWidth - rowShift bits)) else null
   val originLow = if (config.useAutoAdvance) Reg(UInt(rowShift bits)) else null
 
   val shadowStride = Reg(UInt(32 bits)) init (0)
+  // resolve as of the accepted START: the RAM domain takes it on the start pulse, as CLEAR_VALUE
+  val resolveSync = BufferCC(io.resolve, init = False)
+  val shadowResolve = Reg(Bool()) init (False)
+  shadowResolve.addTag(crossClockDomain)
   val shadowTilesX = if (config.useAutoAdvance) Reg(UInt(config.tileIndexWidth bits)) init (1) else null
   val shadowTilesY = if (config.useAutoAdvance) Reg(UInt(config.tileIndexWidth bits)) init (1) else null
 
@@ -493,6 +504,7 @@ class AxiTileDma(
     val ramRowBase = Reg(UInt(config.threadWordAddrWidth bits)) init (0) // First word of current quad row
     val ramBeatX = Reg(UInt(log2Up(config.beatsPerRow) max 1 bits)) init (0)
     val ramOddLine = RegInit(False) // False: threads 0/1 (even line), True: threads 2/3 (odd line)
+    val ramResolve = RegInit(False) // this transfer averages the four threads
     val ramEnReg = RegInit(False)
     val active = RegInit(False)
 
@@ -502,7 +514,7 @@ class AxiTileDma(
     // In-flight tracking: counts reads in pipeline between schedule and retirement into pushOccupancyReg
     // Sized to cdcDepth + 1 to prevent counter overflow during bursts
     val inFlight = Reg(UInt(log2Up(config.cdcDepth + 1) bits)) init (0)
-    val inFlightRetire = Delay(ramEnReg, cycleCount = config.readPipeLatency + 2, init = False)
+    val inFlightRetire = Delay(ramEnReg, cycleCount = config.readPipeLatency + 3, init = False)
 
     // Pipeline Stage 2: comparison with registered occupancy. Every entry is usable: a read stays in
     // inFlight until pushOccupancyReg shows it, and pops reach this side late, so the count is never low.
@@ -536,9 +548,33 @@ class AxiTileDma(
       )
     }
 
-    // Register the interleave mux output before the CDC FIFO write port
+    // Register the interleave mux output, and once more beside the resolve's second stage
     val mergedValid = RegNext(readValid) init (False)
     val mergedData = RegNext(mergedWord)
+    val pushStage = RegNext(mergedValid) init (False)
+    val interleavedData = RegNext(mergedData)
+
+    // Resolve: a pixel is the mean of its four threads' words, channel by channel, in two stages
+    // beside the interleave's; a word is half a beat, so two reads make one
+    val channels = config.threadPixels * 4
+    val sumLow = Vec(Reg(UInt(9 bits)), channels) // threads 0 + 1
+    val sumHigh = Vec(Reg(UInt(9 bits)), channels) // threads 2 + 3
+    val meanWord = Bits(config.threadDataWidth bits)
+    for (i <- 0 until channels) {
+      def channel(t: Int) = io.tile_ram(t).dout(i * 8, 8 bits).asUInt.resize(9 bits)
+      sumLow(i) := channel(0) + channel(1)
+      sumHigh(i) := channel(2) + channel(3)
+      meanWord(i * 8, 8 bits) := ((sumLow(i).resize(10 bits) + sumHigh(i).resize(10 bits) + 2) >> 2).asBits
+    }
+    val meanData = RegNext(meanWord)
+    val firstHalf = Reg(Bits(config.threadDataWidth bits))
+    val secondHalf = RegInit(False) // the word in meanData completes a beat
+    when(pushStage && ramResolve) {
+      secondHalf := !secondHalf
+      when(!secondHalf)(firstHalf := meanData)
+    }
+    val pushValid = pushStage && (!ramResolve || secondHalf)
+    val pushData = ramResolve ? (meanData ## firstHalf) | interleavedData
 
     // CLEAR_VALUE in every pixel of a word
     val clearWord = RegNextWhen(Cat(Seq.fill(config.threadPixels)(clearValueShadow)), startPulseRam || clearPulseRam)
@@ -570,7 +606,7 @@ class AxiTileDma(
     val wrEnReg = Vec.fill(config.quadThreads)(RegInit(False))
     val wrAddrReg = Reg(UInt(config.threadWordAddrWidth bits)) init (0)
     for (t <- 0 until config.quadThreads) {
-      val lineUsesThread = if (t < 2) !ramOddLine else ramOddLine
+      val lineUsesThread = ramResolve || (if (t < 2) !ramOddLine else ramOddLine)
       wrEnReg(t) := clearing || (ramEnReg && lineUsesThread)
     }
     wrAddrReg := clearing ? clearAddr | ramAddrReg
@@ -581,8 +617,11 @@ class AxiTileDma(
     }
 
     when(startPulseRam) {
-      ramReadsLeft := config.totalBeats
-      ramPushesLeft := config.totalBeats
+      // Resolve reads each word once, and two words make a beat
+      ramResolve := shadowResolve
+      secondHalf := False
+      ramReadsLeft := shadowResolve ? U(config.totalBeats / 2) | U(config.totalBeats)
+      ramPushesLeft := shadowResolve ? U(config.totalBeats / 4) | U(config.totalBeats)
       ramAddrReg := 0
       ramRowBase := 0
       ramBeatX := 0
@@ -595,7 +634,9 @@ class AxiTileDma(
       ramEnReg := nextCanRead
 
       // Address advances whenever a read is active
-      when(ramEnReg) {
+      when(ramEnReg && ramResolve) {
+        ramAddrReg := ramAddrReg + 1
+      }.elsewhen(ramEnReg) {
         when(ramBeatX === config.beatsPerRow - 1) {
           ramBeatX := 0
           ramOddLine := !ramOddLine
@@ -630,7 +671,7 @@ class AxiTileDma(
       }
 
       // Pushes remaining decrements when data enters CDC FIFO
-      when(mergedValid) {
+      when(pushValid) {
         ramPushesLeft := ramPushesLeft - 1
       }
 
@@ -641,8 +682,8 @@ class AxiTileDma(
     }
 
     // Push interleaved quad data into the dual-clock CDC FIFO
-    cdcFifo.io.push.valid := mergedValid
-    cdcFifo.io.push.payload := mergedData
+    cdcFifo.io.push.valid := pushValid
+    cdcFifo.io.push.payload := pushData
   }
 
   // CLEAR finished, back in the AXI domain
@@ -691,7 +732,7 @@ class AxiTileDma(
   val outstandingBursts = Reg(UInt(log2Up(config.maxOutstanding + 1) bits)) init (0)
 
   val planLastBurstInLine = if (config.burstsPerRow == 1) True else planBurstIdx === (config.burstsPerRow - 1)
-  val planLastLine = curLineIdx === (config.tileHeight - 1)
+  val planLastLine = curLineIdx === (shadowResolve ? U(config.tileHeight / 2 - 1) | U(config.tileHeight - 1))
 
   // AW output stage (registered AXI outputs)
   val awValidReg = RegInit(False)
@@ -720,7 +761,8 @@ class AxiTileDma(
     }.otherwise {
       // More bursts remaining in current line (line longer than maxBurstLength)
       planBurstIdx := planBurstIdx + 1
-      planAddr := planAddr + U(config.burstBytes, config.addressWidth bits)
+      planAddr := planAddr + (shadowResolve ? U(config.burstBytes / 2, config.addressWidth bits) |
+        U(config.burstBytes, config.addressWidth bits))
     }
   }.elsewhen(io.m_axi.aw.ready) {
     awValidReg := False
@@ -731,7 +773,7 @@ class AxiTileDma(
   // ---------------------------------------------------------------------------
   io.m_axi.aw.valid := awValidReg
   io.m_axi.aw.addr := awAddrReg
-  io.m_axi.aw.len := U(config.burstBeats - 1, 8 bits)
+  io.m_axi.aw.len := shadowResolve ? U(config.burstBeats / 2 - 1, 8 bits) | U(config.burstBeats - 1, 8 bits)
   io.m_axi.aw.size := U(config.beatShift, 3 bits)
   io.m_axi.aw.burst := Axi4.burst.INCR
 
@@ -749,7 +791,7 @@ class AxiTileDma(
   // ---------------------------------------------------------------------------
   val wCredits = Reg(UInt(log2Up(config.maxOutstanding + 1) bits)) init (0)
   val wBeatIdx = Reg(UInt(log2Up(config.burstBeats) max 1 bits)) init (0) // Beat index within burst
-  val wLast = if (config.burstBeats == 1) True else wBeatIdx === (config.burstBeats - 1)
+  val wLast = wBeatIdx === (shadowResolve ? U(config.burstBeats / 2 - 1) | U(config.burstBeats - 1)).resized
   val wFire = io.m_axi.w.fire
   val wBurstDone = wFire && wLast
 
@@ -817,14 +859,16 @@ class AxiTileDma(
         clearValueShadow := CLEAR_VALUE
 
         shadowStride := STRIDE(31 downto config.strideAlignShift) @@ U(0, config.strideAlignShift bits)
+        shadowResolve := resolveSync
         if (config.useAutoAdvance) {
           shadowTilesX := (TILES_X === 0) ? U(1, config.tileIndexWidth bits) | TILES_X
           shadowTilesY := (TILES_Y === 0) ? U(1, config.tileIndexWidth bits) | TILES_Y
           // The DSP's operands (see the origin diagram)
-          val baseColumn = fullBaseAddr(config.addressWidth - 1 downto config.baseAlignShift) @@ CUR_TILE_X @@
-            U(0, config.strideAlignShift bits)
+          val column = resolveSync ? (U(0, 1 bits) @@ CUR_TILE_X @@ U(0, config.strideAlignShift - 1 bits)) |
+            (CUR_TILE_X @@ U(0, config.strideAlignShift bits))
+          val baseColumn = fullBaseAddr(config.addressWidth - 1 downto config.baseAlignShift) @@ column
           dspA := STRIDE(31 downto config.strideAlignShift)
-          dspB := CUR_TILE_Y
+          dspB := resolveSync ? (U(0, 1 bits) @@ CUR_TILE_Y) | (CUR_TILE_Y @@ U(0, 1 bits))
           dspC := baseColumn(config.addressWidth - 1 downto rowShift)
           originLow := baseColumn(rowShift - 1 downto 0)
           state := DmaState.ORIGIN_MUL
@@ -928,6 +972,7 @@ class AxiTileDmaWithRam(
     val ram_wr_en = in Vec (Bool(), config.quadThreads)
     val ram_wr_addr = in Vec (UInt(config.threadWordAddrWidth bits), config.quadThreads)
     val ram_wr_data = in Vec (Bits(config.threadDataWidth bits), config.quadThreads)
+    val resolve = in Bool ()
   }
 
   noIoPrefix()
@@ -958,6 +1003,7 @@ class AxiTileDmaWithRam(
   io.irq_done := dma.io.irq_done
   io.irq_error := dma.io.irq_error
   io.irq_frame_done := dma.io.irq_frame_done
+  dma.io.resolve := io.resolve
 
   // One Dual-Port BRAM per quad thread in high-frequency ramClock domain
   val ramArea = new ClockingArea(ramClock) {

@@ -27,6 +27,7 @@ module thread_orchestrator (
     // Orchestrator and thread side
     input logic clk,
     input logic rst_n,
+    input logic antialias,  // four samples a pixel; any clock, set between frames
     input logic ready_in[4],
     output logic valid_out[4],
     output thread_data_in_t out_data[4],
@@ -196,7 +197,8 @@ module thread_orchestrator (
   InmodeA = 5'b00000,  // dx
   InmodeNegA = 5'b01000,  // D off, D - A: -dx
   InmodeD = 5'b00110,  // A gated, D on: dy
-  InmodeAD = 5'b00100;  // dx + dy
+  InmodeAD = 5'b00100,  // dx + dy
+  InmodeDSubA = 5'b01100;  // dy - dx
 
   // On load each lane adds its pixel's offset inside the 2x2 group (lane = {ly, lx}).
   // A function, not an array parameter: Icarus supports neither packed nor unpacked ones.
@@ -208,8 +210,35 @@ module thread_orchestrator (
       default: return InmodeAD;
     endcase
   endfunction
-  // A group step moves two pixels.
+  // With four samples a pixel the lanes take one pixel's: the 2x2 grid turned by atan(1/2), at
+  // (0.375, 0.125), (0.875, 0.375), (0.125, 0.625) and (0.625, 0.875) in it, each along one of
+  // the pre-adder's directions from the frontend's point, (0.125, 0.375).
+  function automatic logic [4:0] sample_inmode(input int lane_idx);
+    case (lane_idx)
+      0: return InmodeDSubA;
+      1: return InmodeA;
+      2: return InmodeD;
+      default: return InmodeAD;
+    endcase
+  endfunction
+
+  function automatic logic signed [17:0] sample_scale(input int lane_idx);
+    case (lane_idx)
+      0: return -18'sd256;  // 0.25 dx - 0.25 dy
+      1: return 18'sd768;  // 0.75 dx
+      2: return 18'sd256;  // 0.25 dy
+      default: return 18'sd512;  // 0.5 dx + 0.5 dy
+    endcase
+  endfunction
+
+  (* ASYNC_REG = "true" *) logic [1:0] antialias_q;
+  logic aa;
+  always_ff @(posedge clk) antialias_q <= {antialias_q[0], antialias};
+  assign aa = antialias_q[1];
+
+  // A group step moves two pixels; one with four samples a pixel.
   localparam logic signed [17:0] LoadScale = 18'sd1024, StepScale = 18'sd2048;
+  localparam logic signed [17:0] SampleStepScale = 18'sd1024;
 
   fx_28_20_t init[3], edges[4][3], edges_q[4][3];
   fx_28_20_t init_q[2][3];
@@ -250,7 +279,8 @@ module thread_orchestrator (
 
   for (genvar lane = 0; lane < 4; lane++) begin : g_lane
     // Evaluated here, not in the port list: Icarus loses the genvar after a call there.
-    localparam logic [4:0] LaneLoadInmode = load_inmode(lane);
+    localparam logic [4:0] LaneLoadInmode = load_inmode(lane), LaneSampleInmode = sample_inmode(lane);
+    localparam logic signed [17:0] LaneSampleScale = sample_scale(lane);
 
     for (genvar edge_idx = 0; edge_idx < 3; edge_idx++) begin : g_edge
       orchestrator_alu u_alu (
@@ -258,8 +288,8 @@ module thread_orchestrator (
           .clken(advance),
           .a(dx[edge_idx]),
           .d(dy[edge_idx]),
-          .b(issue_op == Load ? LoadScale : StepScale),
-          .inmode(issue_op == Load ? LaneLoadInmode : step_inmode),
+          .b(issue_op == Load ? (aa ? LaneSampleScale : LoadScale) : (aa ? SampleStepScale : StepScale)),
+          .inmode(issue_op == Load ? (aa ? LaneSampleInmode : LaneLoadInmode) : step_inmode),
           .c(init_q[1][edge_idx]),
           .load(load_q[1]),
           .result(edges[lane][edge_idx])

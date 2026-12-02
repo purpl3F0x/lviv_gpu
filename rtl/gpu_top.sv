@@ -548,7 +548,10 @@ module gpu_top #(
     assign m_axi_tex_araddr[lane] = TEXTURE_WINDOW | tex_araddr[lane];
   end
 
+  logic antialias;  // the command processor's: four samples a pixel
+
   raster_core u_core (
+      .antialias(antialias),
       .frontend_clk(mem_clk),
       .frontend_rst_n(mem_rst_n),
       .thread_clk(core_clk),
@@ -613,6 +616,7 @@ module gpu_top #(
   logic [NUM_OF_THREADS-1:0][13:0] tile_ram_addr, tile_ram_wr_addr;
 
   AxiTileDma u_tile_dma (
+      .resolve(antialias),
       .aclk(mem_clk),
       .aresetn(mem_rst_n),
       .ram_clk(core_clk),
@@ -695,6 +699,7 @@ module gpu_top #(
   //
 
   CommandProcessor u_cp (
+      .antialias(antialias),
       .clk(lpd_clk),
       .resetn(lpd_rst_n),
       .s_apb_PADDR(cp_PADDR),

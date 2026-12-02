@@ -265,6 +265,7 @@ object AxiTileDmaSim extends App {
       // -------------------------------------------------------------------------
       dut.clockDomain.forkStimulus(period = 10) // clk & reset (AXI domain)
       dut.ramClock.forkStimulus(period = 5) // ram_clk & ram_reset (RAM domain)
+      dut.io.resolve #= false
 
       val axiClock = dut.clockDomain
       val ramClock = dut.ramClock

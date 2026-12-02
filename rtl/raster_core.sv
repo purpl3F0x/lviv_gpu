@@ -44,6 +44,9 @@ module raster_core (
     input logic apb_clk,
     input logic apb_rst_n,
 
+    // * Four samples a pixel: any clock, set between frames * //
+    input logic antialias,
+
     // * Triangle input (frontend_clk) * //
     input  logic              valid_in,
     output logic              ready_out,
@@ -164,6 +167,7 @@ module raster_core (
   raster_frontend u_frontend (
       .clk(frontend_clk),
       .rst_n(frontend_rst_n),
+      .antialias(antialias),
       .apb_clk(apb_clk),
       .apb_rst_n(apb_rst_n),
       .s_apb_PADDR(s_apb_frontend_PADDR),
@@ -202,6 +206,7 @@ module raster_core (
       .in_data(frontend_data),
       .clk(thread_clk),
       .rst_n(thread_rst_n),
+      .antialias(antialias),
       .ready_in(thread_ready),
       .valid_out(thread_valid),
       .out_data(thread_data),

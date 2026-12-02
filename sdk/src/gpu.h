@@ -62,7 +62,7 @@ typedef enum
     GPU_VIS_DMA_ERROR = -2,  // AXI or DataMover error during a tile
     GPU_TILE_DMA_ERROR = -3, // tile write-back got a bad write response
     GPU_BUS_ERROR = -4,      // a command processor register access got an error response
-    GPU_BAD_SIZE = -5,       // width or height 0, or more than 64 tiles
+    GPU_BAD_SIZE = -5,       // width or height 0, or more than 256 tiles
     GPU_BAD_ALIGN = -6,      // gpu_frame_t's memory or stride not aligned as it says
     GPU_BAD_ADDRESS = -7,    // gpu_frame_t's memory past the DMAs' reach (4 GiB)
     GPU_COPY_ERROR = -8,     // the triangles' copy to PL DDR failed
@@ -89,10 +89,12 @@ typedef struct
     uint32_t triangle_count;
     uint32_t *frame;        // ARGB, GPU_FRAME_ALIGN aligned, rows to the end of the last row of tiles
     uint32_t stride;        // bytes per frame row, a multiple of 512
-    uint32_t width, height; // pixels; at most 64 tiles, tile t (t % tiles across, t / tiles across)
+    uint32_t width, height; // pixels; at most 256 tiles, tile t (t % tiles across, t / tiles across)
     uint32_t clear_color;   // ARGB, where no triangle draws
     // The triangles and visibility as the last frame sent them: not flushed or copied again
     int triangles_unchanged;
+    // Four samples a pixel, averaged at the write-back: tiles of half the pixels a side
+    int antialias;
 } gpu_frame_t;
 
 // The visibility bitmap's bytes for this many triangles.
@@ -110,6 +112,7 @@ static inline int gpu_frame_visible(const gpu_frame_t *frame, uint32_t tiles, ui
 }
 
 // Tiles across and down a frame.
+uint32_t gpu_tile_size(const gpu_frame_t *frame); // pixels a side
 uint32_t gpu_tiles_x(const gpu_frame_t *frame);
 uint32_t gpu_tiles_y(const gpu_frame_t *frame);
 

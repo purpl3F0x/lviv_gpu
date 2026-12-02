@@ -46,6 +46,9 @@ module raster_frontend (
     output logic valid_out,
     output orchestrator_data_in_t out_data,
 
+    // * Mode * //
+    input logic antialias,  // four samples a pixel; any clock, set between frames
+
     // * Status Signal * //
     input logic orchestrator_empty,  // We use the APB of the frontend since it's just 1 signal
     input logic input_fifo_idle,  // the raster core's triangle FIFO, also reported here
@@ -132,6 +135,9 @@ module raster_frontend (
       .bb_max_y(bb_max_y)
   );
 
+  (* ASYNC_REG = "true" *) logic [1:0] antialias_q;
+  always_ff @(posedge clk) antialias_q <= {antialias_q[0], antialias};
+
   assign input_skid_source = in_data;
   assign pipe_advance = output_skid_s_ready;
   assign ready_out = input_skid_ready;
@@ -170,6 +176,7 @@ module raster_frontend (
       .in_v1_v(input_skid_data.v1.v),
       .in_v2_u(input_skid_data.v2.u),
       .in_v2_v(input_skid_data.v2.v),
+      .in_aa(antialias_q[1]),
       .out_invArea(output_data_internal.inv_area),
       .out_w0(output_data_internal.init_e0),
       .out_w1(output_data_internal.init_e1),

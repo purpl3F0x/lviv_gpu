@@ -33,6 +33,17 @@
 
 #v(5em)
 
+// By an AXI link's line: the read and write transactions it can have outstanding
+#let outstanding(from, to, rd, wr, note: none, side: right) = edge(
+  from,
+  to,
+  stroke: none,
+  label: [#rd, #wr#if note != none [ #note]],
+  label-side: side,
+  label-sep: 6pt,
+  label-fill: white,
+)
+
 #diagram(
   node-stroke: 1pt + black,
   node-corner-radius: 0pt,
@@ -67,8 +78,9 @@
     label-side: center,
     label-size: 8pt,
   ),
-  node((-2.5, 2), [#text("PS DDR", weight: "bold", 14pt)], name: <DDR_VIS_DMA>, stroke: 0pt),
+  node((-2.5,2), [#text("PS DDR", weight: "bold", 14pt)], name: <DDR_VIS_DMA>, stroke: 0pt),
   edge(<DDR_VIS_DMA>, <vis_dma>, "->", label: "/128b", label-side: center),
+  outstanding(<DDR_VIS_DMA>, <vis_dma>, 8, 0),
 
   //
   // Triagle DMA
@@ -86,8 +98,9 @@
       ]
     ],
   ),
-  node((-2.5, 1), [#text("PL DDR", weight: "bold", 14pt)], name: <DDR_TRI_DMA>, stroke: 0pt),
+  node((-2.5,1), [#text("PL DDR", weight: "bold", 14pt)], name: <DDR_TRI_DMA>, stroke: 0pt),
   edge(<DDR_TRI_DMA>, <tri_dma>, "->", label: "/512b", label-side: center),
+  outstanding(<DDR_TRI_DMA>, <tri_dma>, 32, 0),
 
   //
   // Control Unit
@@ -124,6 +137,7 @@
   let cu_stroke = stroke(paint: black.lighten(50%), dash: (2pt, 8pt)),
 
   edge(<cu>, (-0.4, 3), (-0.4, 3.35), (rel: (0, -0.15), to: <per_intercon.east>), "-|>", stroke: cu_stroke),
+  outstanding(<cu.east>, (-0.33, 3), 0, 1, side: left),
 
   edge((0, 2), <vis_dma>, "-|>", stroke: cu_stroke),
   edge(
@@ -143,8 +157,10 @@
   edge((0.7, 4.9), (1.2, 4.9), (rel: (-0.05, 0), to: <thread-2.north>), "-|>", stroke: cu_stroke),
   edge((1.2, 4.9), (1.7, 4.9), (rel: (-0.05, 0), to: <thread-3.north>), "-|>", stroke: cu_stroke),
 
-  node((-2.5, 4), [#text("CPU", weight: "bold", 14pt)], name: <cpu_ctrl>, stroke: 0pt),
+  node((-2.5,4), [#text("CPU", weight: "bold", 14pt)], name: <cpu_ctrl>, stroke: 0pt),
   edge(<cpu_ctrl>, (-0.4, 4), (-0.4, 3.65), (rel: (0, 0.15), to: <per_intercon.east>), "-|>", stroke: cu_stroke),
+  edge(<cpu_ctrl>, (-0.4, 4), stroke: none, label: "/32b", label-side: center),
+  outstanding(<cpu_ctrl>, (-0.4, 4), 32, 32),
 
   //
   // Triagle Fifo
@@ -239,28 +255,14 @@
   edge(<orch.south>, (1, 4.5), "-", label: [per-thread data], label-side: center),
   edge((0.25, 4.5), (1.75, 4.5), "-"),
 
-  node(
-    (0.5, 3.8),
-    fill: colors.orange,
-    inset: 0pt,
-    width: 55pt,
-    height: 32pt,
-    name: <tex_lut>,
-    [
-      #align(center)[
-        #text(size: 12pt, weight: "bold")[Texture LUT]
-      ]
-    ],
-  ),
-  edge((0.5, 4.9), <tex_lut>, "-|>", stroke: cu_stroke),
-
   //
-  // THREADS WITH ENCLOSED L1 CACHE NODES
+  // THREADS, EACH ENCLOSING ITS TEXTURE LUT COPY AND L1 CACHE
   //
   ..range(4)
     .map(i => {
       let x = 0.25 + i * 0.5
       let head-name = label("head-" + str(i))
+      let lut-name = label("lut-" + str(i))
       let l1-name = label("l1-" + str(i))
       let thread-name = label("thread-" + str(i))
 
@@ -268,26 +270,39 @@
         // 1. Internal Thread Title Node
         node(
           (x, 5.7),
-          [#v(60pt)#text(weight: 700, size: 10pt)[Thread #i]],
+          align(top, text(weight: 700, size: 10pt)[Thread~#i]),
           name: head-name,
           stroke: 0pt,
-          inset: -20pt,
+          inset: 5pt,
+          width: 40pt,
+          height: 32pt,
           fill: none,
         ),
 
-        // 2. Internal L1 Cache Node (Now an explicit node)
+        // 2. Texture LUT copy: one per thread, all written together
+        node(
+          (x, 6.1),
+          [#text(weight: "bold", size: 7pt)[Texture\ LUT]],
+          fill: colors.orange,
+          inset: 0pt,
+          width: 34pt,
+          height: 22pt,
+          name: lut-name,
+        ),
+
+        // 3. Internal L1 Cache Node (Now an explicit node)
         node(
           (x, 7),
           [#text(weight: "bold", size: 8.5pt)[L1\ Cache]],
           fill: colors.yellow,
-          width: 40pt,
-          height: 35pt,
+          width: 36pt,
+          height: 36pt,
           name: l1-name,
         ),
 
-        // 3. Green Outer Container Enclosing Title + L1 Cache
+        // 4. Green Outer Container Enclosing Title + Texture LUT + L1 Cache
         node(
-          enclose: (head-name, l1-name),
+          enclose: (head-name, lut-name, l1-name),
           fill: colors.green,
           inset: 8pt,
           name: thread-name,
@@ -319,12 +334,14 @@
   ),
 
   // Shared L2 Bus Line connecting L2 Cache directly to each L1 Cache
-  edge(<l2.east>, (1.75, 6.5), "-", stroke: 0.75pt),
-  edge((1.61, 6.5), (1.75, 6.5), "-", stroke: 0.75pt),
+  edge(<l2.east>, (1.75, 6.5), "-", stroke: 0.75pt, snap-to: (auto, none)),
+  edge(<l2.east>, (0.09, 6.5), stroke: none, label: "/128b", label-side: center),
+  outstanding(<l2.east>, (0.09, 6.5), 1, 0, note: "each"),
 
   // DDR to L2
-  node((-2.5, 6.5), [#text("PL DDR", weight: "bold", 14pt)], name: <DDR_L2>, stroke: 0pt),
+  node((-2.5,6.5), [#text("PL DDR", weight: "bold", 14pt)], name: <DDR_L2>, stroke: 0pt),
   edge(<DDR_L2>, <l2>, "->", label: "/512b", label-side: center),
+  outstanding(<DDR_L2>, <l2>, 8, 0),
 
   //
   // Tile Frame-buffer
@@ -394,8 +411,26 @@
   ),
 
   // DDR to 2D DMA
-  node((-2.5, 9), [#text("PS DDR", weight: "bold", 14pt)], name: <DDR_2D_DMA>, stroke: 0pt),
+  node((-2.5,9), [#text("PS DDR", weight: "bold", 14pt)], name: <DDR_2D_DMA>, stroke: 0pt),
   edge(<DDR_2D_DMA>, <tile_dma>, "<-", label: "/128b", label-side: center),
+  outstanding(<DDR_2D_DMA>, <tile_dma>, 0, 8),
   // 2D DMA to Frame Buffer
   edge(<tile_dma>, <tile_buffer>, "<-|||->", text("300MHz  500MHz")),
 )
+
+#v(2em)
+
+// Legend
+#box(stroke: 0.5pt + black, fill: white, inset: 8pt, grid(
+  columns: 2,
+  column-gutter: 12pt,
+  align: horizon,
+  diagram(
+    edge-stroke: 1.6pt + black,
+    mark-scale: 60%,
+    spacing: 40pt,
+    edge((0, 0), (1.5, 0), "->", label: "/128b", label-side: center),
+    outstanding((0, 0), (1.5, 0), 8, 12),
+  ),
+  [AXI link, 128-bit data:\ up to 8 read and 12 write transactions outstanding],
+))
